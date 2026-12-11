@@ -104,7 +104,7 @@ public sealed class CdDiscModule : IOpticalDiscModule
                 DiscModuleCapabilities.RawTrackGeneration,
                 [
                     new("output", "Audio track (.wav/.raw)", DiscOptionValueType.OutputFile, Required: true),
-                    new("round", "Ruler round", DiscOptionValueType.Integer, DefaultValue: "1", Unit: "1..3"),
+                    new("round", "Ruler round (4 = straight lines)", DiscOptionValueType.Integer, DefaultValue: "1", Unit: "1..4"),
                     new("r0", "Current inner radius", DiscOptionValueType.Decimal, DefaultValue: "24.9", Unit: "mm"),
                     new("r1", "Current outer radius", DiscOptionValueType.Decimal, DefaultValue: "57.8", Unit: "mm"),
                     new("sectors", "Geometry sectors (ATIP)", DiscOptionValueType.Integer, DefaultValue: "359849"),
@@ -118,9 +118,9 @@ public sealed class CdDiscModule : IOpticalDiscModule
                 DiscModuleCapabilities.None,
                 [
                     new("record", "Ruler record (.ruler.json)", DiscOptionValueType.InputFile, Required: true),
-                    new("a-ring", "Crispest ring of the inner zone (decimal allowed)", DiscOptionValueType.Decimal, Required: true),
+                    new("a-ring", "Crispest ring of the inner zone, or straightest line in round 4 (decimal allowed)", DiscOptionValueType.Decimal, Required: true),
                     new("a-sector", "Its sector (round 3)", DiscOptionValueType.Integer, DefaultValue: "1"),
-                    new("b-ring", "Crispest ring of the outer zone (decimal allowed)", DiscOptionValueType.Decimal, Required: true),
+                    new("b-ring", "Crispest ring of the outer zone, or straightest line in round 4 (decimal allowed)", DiscOptionValueType.Decimal, Required: true),
                     new("b-sector", "Its sector (round 3)", DiscOptionValueType.Integer, DefaultValue: "1"),
                     new("output", "Next round record", DiscOptionValueType.OutputFile),
                 ]),
@@ -182,7 +182,7 @@ public sealed class CdDiscModule : IOpticalDiscModule
             options.GetDouble("r1", 57.8),
             options.GetLong("sectors", 359849),
             options.Contains("usable-sectors") ? options.GetLong("usable-sectors", 0) : null);
-        CdRulerPlan plan = new(record);
+        ICdCalibrationDisc plan = CdCalibrationDiscs.Create(record);
         string output = Path.GetFullPath(options.Require("output"));
         progress?.Report(new DiscJobProgress(ModuleId, "generate", plan.Describe()));
         CdGenerationSummary summary = CdTrackGenerator.GenerateRuler(plan, output,
@@ -194,16 +194,28 @@ public sealed class CdDiscModule : IOpticalDiscModule
     private static DiscJobResult RulerSolve(DiscJobRequest request, CdCommandOptions options)
     {
         string recordPath = Path.GetFullPath(options.Require("record"));
-        CdRulerPlan plan = new(CdRulerRecord.Load(recordPath));
+        CdRulerRecord record = CdRulerRecord.Load(recordPath);
+        string output = options.Contains("output")
+            ? Path.GetFullPath(options.Require("output"))
+            : recordPath[..^CdRulerRecord.FileSuffix.Length] + $"-next{CdRulerRecord.FileSuffix}";
+        if (record.Round == CdLinePlan.LineRound)
+        {
+            double innerLine = options.GetDouble("a-ring", 0), outerLine = options.GetDouble("b-ring", 0);
+            if (CdLinePlan.IsNearEdge(innerLine) || CdLinePlan.IsNearEdge(outerLine))
+                throw new InvalidOperationException(
+                    "The chosen line is at the edge of the range; repeat round 3 instead of continuing.");
+            CdRulerRecord final = new CdLinePlan(record).Solve(innerLine, outerLine);
+            final.Save(output);
+            return new DiscJobResult(ModuleId, request.Command, 0, string.Create(CultureInfo.InvariantCulture,
+                $"Solved round 4 (final): r0={final.InnerRadiusMm:F6} mm, r1={final.OuterRadiusMm:F6} mm. Record: {output}"), output);
+        }
+        CdRulerPlan plan = new(record);
         CdRulerChoice inner = new(options.GetDouble("a-ring", 0), options.GetInt("a-sector", 1));
         CdRulerChoice outer = new(options.GetDouble("b-ring", 0), options.GetInt("b-sector", 1));
         if (plan.IsNearEdge(plan.Spec.InnerZone.Id, inner) || plan.IsNearEdge(plan.Spec.OuterZone.Id, outer))
             throw new InvalidOperationException(
                 "The chosen ring is at the edge of this round's range; repeat the previous round instead of continuing.");
         CdRulerRecord next = plan.Solve(inner, outer);
-        string output = options.Contains("output")
-            ? Path.GetFullPath(options.Require("output"))
-            : recordPath[..^CdRulerRecord.FileSuffix.Length] + $"-next{CdRulerRecord.FileSuffix}";
         next.Save(output);
         string summary = string.Create(CultureInfo.InvariantCulture,
             $"Solved round {plan.Spec.Round}: r0={next.InnerRadiusMm:F6} mm, r1={next.OuterRadiusMm:F6} mm. "

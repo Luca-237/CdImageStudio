@@ -25,6 +25,12 @@ if (args is ["--test-ruler"])
     return;
 }
 
+if (args is ["--test-lines"])
+{
+    CdLineCalibrationTests.Run();
+    return;
+}
+
 if (args is ["--test-wizard"])
 {
     Exception? wizardFailure = null;

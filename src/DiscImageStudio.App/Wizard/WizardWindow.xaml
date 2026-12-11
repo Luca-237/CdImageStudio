@@ -58,6 +58,19 @@
                         <TextBlock Text="Disco" Style="{StaticResource FieldLabel}" />
                         <TextBlock Text="{Binding MediaText}" Style="{StaticResource BodyText}" Margin="0,0,0,8" TextWrapping="Wrap" />
                         <TextBlock Text="{Binding BatchText}" Style="{StaticResource BodyText}" Margin="0,0,0,8" TextWrapping="Wrap" />
+                        <Border Style="{StaticResource CardStyle}" Padding="16" Margin="0,0,0,12"
+                                Visibility="{Binding NeedsRingCode, Converter={StaticResource Visible}}">
+                            <StackPanel>
+                                <TextBlock Text="Código del anillo central" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                           Text="Es el texto chiquito grabado en el plástico transparente, entre el agujero y la parte grabable (por ejemplo «CD-R 80 CWLHT-1744 DL14»). Identifica el molde del disco: discos con el mismo código de fábrica pero distinto molde pueden necesitar otra calibración. Si cuesta leerlo, sacale una foto con el celular y hacé zoom. Copialo entero; los espacios y guiones no importan." />
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="Usar este código" Style="{StaticResource PrimaryButton}"
+                                            Margin="8,0,0,0" Command="{Binding ConfirmRingCodeCommand}" />
+                                    <TextBox Text="{Binding RingCode, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource CompactTextBox}" />
+                                </DockPanel>
+                            </StackPanel>
+                        </Border>
                         <TextBlock Text="{Binding CalibrationText}" Style="{StaticResource BodyText}" FontWeight="SemiBold"
                                    Margin="0,0,0,12" TextWrapping="Wrap" />
 
@@ -65,7 +78,7 @@
                                 Visibility="{Binding NeedsCalibration, Converter={StaticResource Visible}}">
                             <StackPanel>
                                 <TextBlock Text="Calibración del lote" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8" />
-                                <TextBlock Text="1. Poné un CD-R virgen del mismo lote y grabá el disco de prueba."
+                                <TextBlock Text="1. Poné un CD-R virgen del mismo lote (mismo código de anillo) y grabá el disco de prueba."
                                            Style="{StaticResource BodyText}" TextWrapping="Wrap" />
                                 <StackPanel Orientation="Horizontal" Margin="0,8,0,14">
                                     <Button Content="Grabar disco de prueba" Style="{StaticResource PrimaryButton}"
@@ -87,7 +100,7 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
-                                    <TextBlock Text="Zona de adentro: anillo" VerticalAlignment="Center" Margin="0,0,8,6" />
+                                    <TextBlock Text="{Binding InnerChoiceLabel}" VerticalAlignment="Center" Margin="0,0,8,6" />
                                     <TextBox Grid.Column="1" Text="{Binding RingA, UpdateSourceTrigger=PropertyChanged}"
                                              Style="{StaticResource CompactTextBox}" Margin="0,0,12,6" />
                                     <TextBlock Grid.Column="2" Text="sector" VerticalAlignment="Center" Margin="0,0,8,6"
@@ -95,7 +108,7 @@
                                     <TextBox Grid.Column="3" Text="{Binding SectorA, UpdateSourceTrigger=PropertyChanged}"
                                              Style="{StaticResource CompactTextBox}" Margin="0,0,0,6"
                                              Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
-                                    <TextBlock Grid.Row="1" Text="Zona de afuera: anillo" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <TextBlock Grid.Row="1" Text="{Binding OuterChoiceLabel}" VerticalAlignment="Center" Margin="0,0,8,0" />
                                     <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding RingB, UpdateSourceTrigger=PropertyChanged}"
                                              Style="{StaticResource CompactTextBox}" Margin="0,0,12,0" />
                                     <TextBlock Grid.Row="1" Grid.Column="2" Text="sector" VerticalAlignment="Center" Margin="0,0,8,0"
@@ -106,7 +119,7 @@
                                 </Grid>
                                 <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                                     <Button Content="Calcular" Style="{StaticResource PrimaryButton}" Command="{Binding ApplyCalibrationCommand}" />
-                                    <Button Content="No se ve ningún anillo nítido" Style="{StaticResource SecondaryButton}"
+                                    <Button Content="No se ve nada claro: repetir la ronda anterior" Style="{StaticResource SecondaryButton}"
                                             Margin="10,0,0,0" Command="{Binding RepeatRoundCommand}" />
                                 </StackPanel>
                             </StackPanel>

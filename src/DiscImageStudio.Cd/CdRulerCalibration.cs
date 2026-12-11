@@ -69,7 +69,7 @@ public sealed record CdRulerRecord(int Round, double InnerRadiusMm, double Outer
     public static CdRulerRecord Load(string path) => FromJson(File.ReadAllText(path));
 }
 
-public sealed class CdRulerPlan
+public sealed class CdRulerPlan : ICdCalibrationDisc
 {
     private const byte Dark = 0;
     private const byte Light = 255;
@@ -175,7 +175,7 @@ public sealed class CdRulerPlan
         double y = (a11 * b2 - a21 * b1) / det;
         if (!(x > 0) || !(y > x))
             throw new InvalidOperationException("The chosen rings do not describe a valid disc; check the ring numbers.");
-        return Record with { Round = Math.Min(Record.Round + 1, 3), InnerRadiusMm = Math.Sqrt(x), OuterRadiusMm = Math.Sqrt(y) };
+        return Record with { Round = Math.Min(Record.Round + 1, CdLinePlan.LineRound), InnerRadiusMm = Math.Sqrt(x), OuterRadiusMm = Math.Sqrt(y) };
     }
 
     /// <summary>

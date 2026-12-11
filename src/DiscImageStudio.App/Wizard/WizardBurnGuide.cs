@@ -43,8 +43,8 @@ internal static class WizardBurnGuide
         text.AppendLine("y controla que el disco sea del mismo lote calibrado.");
         text.AppendLine();
         text.AppendLine("ANTES DE EMPEZAR");
-        text.AppendLine("- Usá un CD-R TDK 80 min virgen DEL MISMO LOTE con el que calibraste (mismo código de fábrica).");
-        text.AppendLine("  Un lote distinto corre el dibujo y queda borroso.");
+        text.AppendLine("- Usá un CD-R 80 min virgen DEL MISMO LOTE con el que calibraste: mismo código de fábrica y mismo");
+        text.AppendLine("  código impreso en el anillo central. Con otro lote el dibujo sale torcido o irreconocible.");
         text.AppendLine("- No muevas, renombres ni separes los archivos exportados: van juntos en la misma carpeta.");
         if (audio)
             text.AppendLine("  El .cue apunta al .wav por su nombre; si renombrás uno, el otro no lo encuentra.");
@@ -101,7 +101,8 @@ internal static class WizardBurnGuide
                 break;
             case WizardExportKind.Calibration:
                 text.AppendLine("- El disco suena a ruido: es solo para mirar los anillos.");
-                text.AppendLine("- Después anotá en CD Studio (paso 1, «Calibración del lote») el anillo más nítido de cada zona.");
+                text.AppendLine("- Después anotá en CD Studio (paso 1, «Calibración del lote») el anillo más nítido de cada zona");
+                text.AppendLine("  (rondas 1 a 3) o la línea que apunta al centro del agujero (ronda 4).");
                 break;
             default:
                 text.AppendLine("- Es un CD de audio de una pista que suena a ruido: el disco es el dibujo.");

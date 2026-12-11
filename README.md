@@ -32,7 +32,7 @@ Graba un dibujo visible en la cara de datos del CD, solo o junto con tu música,
 | Discos | CD, DVD y Blu-ray de una capa | Solo CD-R de 80 min / 700 MB |
 | Idioma | Varios idiomas | Español |
 | Interfaz | Editor completo con pestañas | Asistente de 5 pasos con vista previa siempre visible |
-| Calibración | Manual, con fotos del disco y parámetros | Detecta el lote del disco y lo calibra con hasta 3 discos de prueba |
+| Calibración | Manual, con fotos del disco y parámetros | Reconoce el lote del disco y lo calibra con hasta 4 discos de prueba |
 | Grabación | Integrada o exportando imágenes | Integrada con un botón, o exportando con una guía paso a paso |
 
 El editor completo del original sigue incluido: desde el asistente se abre con **Modo avanzado**.
@@ -48,7 +48,8 @@ El editor completo del original sigue incluido: desde el asistente se abre con *
 ## Paso a paso
 
 1. **Disco:** tocás «Detectar disco». El programa lee el código de fábrica que trae grabado el CD-R (ATIP)
-   y reconoce el lote. Si ese lote ya está calibrado, pasás directo al paso siguiente.
+   y vos copiás el código impreso en el anillo central transparente. Con los dos reconoce el lote; si ya
+   está calibrado, pasás directo al paso siguiente.
 2. **Modo:** solo imagen, o datos + imagen.
 3. **Archivos** (solo en datos + imagen): elegís la carpeta con la música. Una barra muestra cuánto ocupa
    y cuánto disco queda para el dibujo.
@@ -58,14 +59,19 @@ El editor completo del original sigue incluido: desde el asistente se abre con *
 
 ## Calibración por lote
 
-Cada fábrica y cada lote de CD-R ubican las pistas un poco distinto, y una diferencia de milésimas de
-milímetro alcanza para que el dibujo salga borroso. Por eso CD Studio calibra **por lote**, no por marca:
+Cada fábrica y cada molde de CD-R ubican las pistas un poco distinto, y una diferencia de una diez milésima
+de milímetro alcanza para que el dibujo salga torcido. Por eso CD Studio calibra **por lote**, no por marca:
 
-- El lote se identifica solo, con el código de fábrica (ATIP) y la capacidad del disco.
-- Un lote nuevo se calibra con **hasta 3 discos de prueba**. Cada uno trae anillos numerados; mirás cuál se
-  ve más nítido en cada zona, escribís el número y el programa calcula la siguiente ronda.
+- El lote es el código de fábrica (ATIP, lo lee el programa) más el código del anillo central (lo copiás
+  vos). El ATIP solo no alcanza: hay lotes con el mismo ATIP que difieren lo suficiente para arruinar el dibujo.
+- Un lote nuevo se calibra con **hasta 4 discos de prueba**. Los tres primeros traen anillos numerados:
+  mirás cuál se ve más nítido en cada zona y escribís el número. El cuarto trae líneas: elegís la que sale
+  recta hacia el centro del agujero, y eso endereza el dibujo.
+- Un molde nuevo de una fábrica que ya calibraste, o de una fábrica que el proyecto original midió, se
+  calibra con 2 discos.
 - La calibración queda guardada en la PC: los próximos discos del mismo lote no gastan discos de prueba.
-- Si el código de fábrica coincide con un disco que el proyecto original ya midió, alcanza con un disco.
+- En simulación el dibujo queda torcido menos de 1,5° si leés bien las líneas, y entre 2° y 4° si te
+  equivocás por una.
 
 Los detalles técnicos están en [docs/CALIBRACION_REGLA.md](docs/CALIBRACION_REGLA.md).
 
@@ -83,7 +89,7 @@ de calibración también se pueden exportar así.
 
 - Windows 10 u 11 de 64 bits (Intel o AMD).
 - Una grabadora de CD.
-- CD-R de 80 min / 700 MB vírgenes, todos del mismo lote. CD-RW no se recomienda.
+- CD-R de 80 min / 700 MB vírgenes, del mismo lote (mismo código de anillo). CD-RW no se recomienda.
 
 El ejecutable trae todo incluido: no hace falta instalar .NET ni nada más. Como no está firmado, Windows
 puede mostrar «Windows protegió su PC»: tocá **Más información** y después **Ejecutar de todas formas**.

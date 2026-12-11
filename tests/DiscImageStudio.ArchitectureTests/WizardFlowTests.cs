@@ -13,6 +13,7 @@ using DiscImageStudio.Wizard;
 internal static class WizardFlowTests
 {
     private const string TdkLeadIn = "97m15s17f";
+    private const string RingCode = "CD-R 80 TDK-TEST 01";
 
     internal static void Run()
     {
@@ -42,10 +43,21 @@ internal static class WizardFlowTests
     private static void LibraryStarts(string folder)
     {
         CdCalibrationLibrary library = new(Path.Combine(folder, "starts.json"));
-        CdCalibrationEntry unknown = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false));
+        CdMediaIdentity tdk = new(TdkLeadIn, "79m59s74f", 359849, false, "AAAA-1111");
+        CdCalibrationEntry unknown = library.FindOrStart(tdk);
         Require(unknown.Round == 1 && unknown.Status == CdCalibrationStatus.InProgress, "an unknown batch starts at round 1");
-        CdCalibrationEntry cmc = library.FindOrStart(new("97m26s66f", "79m59s69f", 359844, false));
+        CdCalibrationEntry cmc = library.FindOrStart(new("97m26s66f", "79m59s69f", 359844, false, "CWLHT-1744 DL14"));
         Require(cmc.Round == 3 && Math.Abs(cmc.InnerRadiusMm - 25.278) < 0.01, "a CMC batch starts at round 3 from its preset");
+        bool rejected = false;
+        try { library.FindOrStart(tdk with { RingCode = "" }); } catch (ArgumentException) { rejected = true; }
+        Require(rejected, "a batch without ring code is not accepted");
+
+        library.Save(unknown with { Status = CdCalibrationStatus.Done, Round = 4, InnerRadiusMm = 25.1, OuterRadiusMm = 58.0 });
+        Require(library.FindOrStart(tdk with { RingCode = "aaaa 1111" }).Status == CdCalibrationStatus.Done,
+            "the same ring code typed differently finds the calibrated batch");
+        CdCalibrationEntry sibling = library.FindOrStart(tdk with { RingCode = "BBBB-2222" });
+        Require(sibling is { Round: 3, Status: CdCalibrationStatus.InProgress, InnerRadiusMm: 25.1, OuterRadiusMm: 58.0 },
+            "another mould with the same ATIP starts at round 3 from the calibrated one");
         Require(new CdMediaIdentity("97m26s66f", "x", 1, false).KnownFactory == "CMC Magnetics", "known factory is named");
     }
 
@@ -58,8 +70,12 @@ internal static class WizardFlowTests
         WizardViewModel wizard = new(new FakeProbe(atip), burner, new CdCalibrationLibrary(libraryPath), (_, _) => true);
 
         wizard.DetectDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
-        Require(wizard.Calibration is { Round: 1 } && wizard.NeedsCalibration, "detection starts the batch calibration: " + wizard.StatusText);
+        Require(wizard.NeedsRingCode && wizard.Calibration is null, "detection asks for the ring code: " + wizard.StatusText);
         Require(wizard.BatchText.Contains(TdkLeadIn), "the factory code is shown");
+        wizard.RingCode = RingCode;
+        wizard.ConfirmRingCodeCommand.Execute(null);
+        Require(wizard.Calibration is { Round: 1 } && wizard.NeedsCalibration && !wizard.NeedsRingCode,
+            "the ring code starts the batch calibration: " + wizard.StatusText);
         Require(!wizard.NextCommand.CanExecute(null), "an uncalibrated batch cannot continue");
 
         string exports = Path.Combine(folder, "exportado");
@@ -72,7 +88,7 @@ internal static class WizardFlowTests
         Require(guide.Contains("calibracion-ronda1.cue") && guide.Contains("NO el .wav"), "the guide says to open the CUE");
         Directory.Delete(exports, recursive: true);
 
-        for (int round = 1; round <= 3; round++)
+        for (int round = 1; round <= 4; round++)
         {
             wizard.BurnCalibrationDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
             OpticalBurnRequest request = burner.Last ?? throw new InvalidOperationException("no calibration burn");
@@ -80,16 +96,29 @@ internal static class WizardFlowTests
                 $"round {round} burns a guarded CD audio ruler");
             Require(request.WriteSpeed?.SectorsPerSecond == 300, "the slowest write speed is chosen");
 
-            CdRulerPlan plan = new(wizard.Calibration!.RulerRecord);
-            CdRulerCell inner = Crispest(plan, truth, plan.Spec.InnerZone.Id), outer = Crispest(plan, truth, plan.Spec.OuterZone.Id);
-            wizard.RingA = inner.Ring.ToString(); wizard.SectorA = inner.Sector.ToString();
-            wizard.RingB = outer.Ring.ToString(); wizard.SectorB = outer.Sector.ToString();
+            if (round == CdLinePlan.LineRound)
+            {
+                Require(wizard.IsLineRound && wizard.InnerChoiceLabel.Contains("línea"), "round 4 asks for lines");
+                CdLinePlan lines = new(wizard.Calibration!.RulerRecord);
+                wizard.RingA = Straightest(lines, truth, CdLinePlan.InnerSet).ToString();
+                wizard.RingB = Straightest(lines, truth, CdLinePlan.OuterSet).ToString();
+            }
+            else
+            {
+                CdRulerPlan plan = new(wizard.Calibration!.RulerRecord);
+                CdRulerCell inner = Crispest(plan, truth, plan.Spec.InnerZone.Id), outer = Crispest(plan, truth, plan.Spec.OuterZone.Id);
+                wizard.RingA = inner.Ring.ToString(); wizard.SectorA = inner.Sector.ToString();
+                wizard.RingB = outer.Ring.ToString(); wizard.SectorB = outer.Sector.ToString();
+            }
             wizard.ApplyCalibrationCommand.Execute(null);
+            Require(round == 4 ? wizard.IsCalibrated : wizard.Calibration!.Round == round + 1, $"round {round} applied: " + wizard.StatusText);
         }
-        Require(wizard.IsCalibrated, "three rounds calibrate the batch: " + wizard.StatusText);
+        Require(wizard.IsCalibrated, "four rounds calibrate the batch: " + wizard.StatusText);
         Require(Math.Abs(wizard.Calibration!.InnerRadiusMm - truth.InnerRadiusMm) < 0.0003
             && Math.Abs(wizard.Calibration.OuterRadiusMm - truth.OuterRadiusMm) < 0.0003, "calibration reaches the true radii");
-        Require(new CdCalibrationLibrary(libraryPath).Find(new(TdkLeadIn, "79m59s74f", 359849, false))?.Status
+        double twist = TwistSpreadDegrees(wizard.Calibration.DiscParameters, truth);
+        Require(twist < 1.5, $"the calibrated picture is not twisted ({twist:F2} deg)");
+        Require(new CdCalibrationLibrary(libraryPath).Find(new(TdkLeadIn, "79m59s74f", 359849, false, RingCode))?.Status
             == CdCalibrationStatus.Done, "the calibration is saved for the batch");
         Require(wizard.NextCommand.CanExecute(null), "a calibrated batch can continue");
 
@@ -120,6 +149,33 @@ internal static class WizardFlowTests
             $"the final CD is a full Mode 1 data disc ({final.ContentLength})");
         Require(burner.ProducedBytes == final.ContentLength, $"the data + image stream is produced completely ({burner.ProducedBytes}): {wizard.StatusText}");
     }
+
+    private static double Straightest(CdLinePlan plan, CdDiscParameters truth, CdLineSet set)
+    {
+        double pa = Progress(truth, set.InnerRadiusMm), pb = Progress(truth, set.OuterRadiusMm);
+        double Twist(CdDiscParameters h) => Math.Abs(Theta(h, pb) - Theta(h, pa) - (Theta(truth, pb) - Theta(truth, pa)));
+        return Enumerable.Range(1, CdLinePlan.LinesPerSet).MinBy(line => Twist(plan.HypothesisFor(set.Id, line)));
+    }
+
+    private static double TwistSpreadDegrees(CdDiscParameters estimate, CdDiscParameters truth)
+    {
+        double min = double.MaxValue, max = double.MinValue;
+        for (int i = 0; i <= 200; i++)
+        {
+            double p = Progress(truth, 26 + 31.0 * i / 200);
+            double error = Theta(estimate, p) - Theta(truth, p);
+            min = Math.Min(min, error);
+            max = Math.Max(max, error);
+        }
+        return (max - min) * 180 / Math.PI;
+    }
+
+    private static double Theta(CdDiscParameters disc, double progress) =>
+        disc.PolarFromByte((long)(progress * disc.GeometryBytes)).ThetaRadians;
+
+    private static double Progress(CdDiscParameters disc, double radius) =>
+        (radius * radius - disc.InnerRadiusMm * disc.InnerRadiusMm)
+        / (disc.OuterRadiusMm * disc.OuterRadiusMm - disc.InnerRadiusMm * disc.InnerRadiusMm);
 
     private static CdRulerCell Crispest(CdRulerPlan plan, CdDiscParameters truth, string zone) =>
         plan.Cells.Where(c => c.Zone == zone).MaxBy(c => Coherence(plan, truth, c))!;

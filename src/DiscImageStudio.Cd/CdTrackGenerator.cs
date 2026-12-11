@@ -242,7 +242,7 @@ public static class CdTrackGenerator
     }
 
     /// <summary>Writes a ruler calibration disc as WAV (+CUE) or RAW, plus its <c>.ruler.json</c> record.</summary>
-    public static CdGenerationSummary GenerateRuler(CdRulerPlan plan, string outputPath, bool interleave = true,
+    public static CdGenerationSummary GenerateRuler(ICdCalibrationDisc plan, string outputPath, bool interleave = true,
         Action<CdProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -253,7 +253,7 @@ public static class CdTrackGenerator
     }
 
     /// <summary>Streams a ruler calibration disc for direct burning, in the same format as calibration targets.</summary>
-    public static CdGenerationSummary GenerateRulerToStream(CdRulerPlan plan, Stream output, bool interleave,
+    public static CdGenerationSummary GenerateRulerToStream(ICdCalibrationDisc plan, Stream output, bool interleave,
         Action<CdProgress>? progress = null, CancellationToken cancellationToken = default,
         string outputDescription = "direct-burn-stream", CdAudioByteOrder audioByteOrder = CdAudioByteOrder.BigEndian)
     {

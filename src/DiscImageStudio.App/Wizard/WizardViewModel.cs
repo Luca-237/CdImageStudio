@@ -73,7 +73,8 @@ public sealed partial class WizardViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(NextCommand), nameof(BackCommand), nameof(DetectDiscCommand),
-        nameof(BurnCalibrationDiscCommand), nameof(ApplyCalibrationCommand), nameof(RepeatRoundCommand), nameof(BurnCommand))]
+        nameof(BurnCalibrationDiscCommand), nameof(ApplyCalibrationCommand), nameof(RepeatRoundCommand), nameof(BurnCommand),
+        nameof(ConfirmRingCodeCommand))]
     private bool _isBusy;
 
     [ObservableProperty] private string _statusText = "Poné un CD-R virgen en la grabadora y tocá «Detectar disco».";
@@ -89,7 +90,8 @@ public sealed partial class WizardViewModel : ObservableObject
     [ObservableProperty] private string _roundInstructions = string.Empty;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(NeedsCalibration), nameof(IsCalibrated), nameof(IsSectorRound))]
+    [NotifyPropertyChangedFor(nameof(NeedsCalibration), nameof(IsCalibrated), nameof(IsSectorRound),
+        nameof(IsLineRound), nameof(InnerChoiceLabel), nameof(OuterChoiceLabel))]
     [NotifyCanExecuteChangedFor(nameof(NextCommand), nameof(BurnCalibrationDiscCommand),
         nameof(ApplyCalibrationCommand), nameof(RepeatRoundCommand))]
     private CdCalibrationEntry? _calibration;
@@ -97,6 +99,17 @@ public sealed partial class WizardViewModel : ObservableObject
     public bool NeedsCalibration => Calibration is { Status: CdCalibrationStatus.InProgress };
     public bool IsCalibrated => Calibration is { Status: CdCalibrationStatus.Done };
     public bool IsSectorRound => Calibration?.Round == 3;
+    public bool IsLineRound => Calibration?.Round == CdLinePlan.LineRound;
+    public string InnerChoiceLabel => IsLineRound ? "Zona de adentro: línea" : "Zona de adentro: anillo";
+    public string OuterChoiceLabel => IsLineRound ? "Zona de afuera: línea" : "Zona de afuera: anillo";
+
+    /// <summary>Code printed in the clear hub of the disc; with the ATIP it identifies the batch.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ConfirmRingCodeCommand))]
+    private string _ringCode = string.Empty;
+
+    /// <summary>The disc was read but its ring code is not confirmed yet.</summary>
+    [ObservableProperty] private bool _needsRingCode;
 
     [ObservableProperty] private string _ringA = string.Empty;
     [ObservableProperty] private string _sectorA = "1";
@@ -214,9 +227,12 @@ public sealed partial class WizardViewModel : ObservableObject
                 + $" · {_identity.Sectors:N0} sectores ({_identity.LeadOutTime})";
             BatchText = $"Código de fábrica (ATIP): {_identity.LeadInTime}"
                 + (_identity.KnownFactory is { } factory ? $" · {factory}" : " · fábrica sin medición previa");
-            Calibration = _library.FindOrStart(_identity);
-            StatusText = media.State == OpticalDiscState.Blank
-                ? IsCalibrated ? "Lote calibrado. Podés seguir." : "Este lote necesita calibración. Seguí las instrucciones."
+            // The ATIP alone does not identify the batch: wait for the ring code (kept from the last disc).
+            Calibration = null;
+            NeedsRingCode = true;
+            _blank = media.State == OpticalDiscState.Blank;
+            StatusText = _blank
+                ? "Escribí el código del anillo central de este disco y tocá «Usar este código»."
                 : "Atención: el disco no está virgen. Para grabar hace falta un CD-R nuevo.";
         }
         catch (Exception exception)
@@ -229,13 +245,37 @@ public sealed partial class WizardViewModel : ObservableObject
         }
     }
 
+    private bool _blank;
+
+    [RelayCommand(CanExecute = nameof(CanConfirmRingCode))]
+    private void ConfirmRingCode()
+    {
+        CdMediaIdentity identity = _identity!.WithRingCode(RingCode);
+        if (!identity.HasRingCode)
+        {
+            StatusText = "El código del anillo parece incompleto: copialo entero, con letras y números.";
+            return;
+        }
+        _identity = identity;
+        Calibration = _library.FindOrStart(identity);
+        NeedsRingCode = false;
+        BatchText = $"Código de fábrica (ATIP): {identity.LeadInTime} · anillo: {identity.RingCode}"
+            + (identity.KnownFactory is { } factory ? $" · {factory}" : string.Empty);
+        StatusText = !_blank ? "Atención: el disco no está virgen. Para grabar hace falta un CD-R nuevo."
+            : IsCalibrated ? "Lote calibrado. Podés seguir."
+            : Calibration.Round > 1 ? $"Lote nuevo: se calibra en {Calibration.TotalRounds - Calibration.Round + 1} discos. Seguí las instrucciones."
+            : "Lote nuevo: se calibra en 4 discos de prueba. Seguí las instrucciones.";
+    }
+
+    private bool CanConfirmRingCode() => !IsBusy && _identity is not null && RingCode.Trim().Length > 0;
+
     [RelayCommand(CanExecute = nameof(CanBurnCalibration))]
     private async Task BurnCalibrationDiscAsync()
     {
         CdCalibrationEntry entry = Calibration!;
         if (!_confirm("Grabar disco de calibración",
             $"Se va a grabar el disco de prueba de la ronda {entry.Round} en el CD-R que está en la grabadora. "
-            + "Ese disco queda solo para calibrar. ¿Continuar?"))
+            + $"Ese disco queda solo para calibrar. Verificá que el código del anillo central sea «{entry.RingCode}». ¿Continuar?"))
             return;
         await RunBurnAsync($"Disco de calibración, ronda {entry.Round}", async token =>
         {
@@ -244,7 +284,7 @@ public sealed partial class WizardViewModel : ObservableObject
             CdRulerRecord record = entry.RulerRecord;
             record = record with { UsableSectors = StreamBurnCapacity.Resolve(record.UsableSectors ?? record.Sectors,
                 capacity.WritableSectors, OpticalBurnMediaKind.CdAudio) };
-            CdRulerPlan plan = new(record);
+            ICdCalibrationDisc plan = CdCalibrationDiscs.Create(record);
             return new OpticalBurnRequest(_device.Id, OpticalBurnMediaKind.CdAudio, plan.Nominal.TotalBytes,
                 (output, cancel) => CdTrackGenerator.GenerateRulerToStream(plan, output, interleave: true,
                     cancellationToken: cancel, audioByteOrder: CdAudioByteOrder.LittleEndian),
@@ -264,8 +304,9 @@ public sealed partial class WizardViewModel : ObservableObject
     {
         try
         {
-            CdRulerChoice inner = new(ParseRing(RingA, "zona de adentro"), IsSectorRound ? ParseSector(SectorA) : 1);
-            CdRulerChoice outer = new(ParseRing(RingB, "zona de afuera"), IsSectorRound ? ParseSector(SectorB) : 1);
+            string what = IsLineRound ? "línea" : "anillo";
+            CdRulerChoice inner = new(ParseRing(RingA, what, "zona de adentro"), IsSectorRound ? ParseSector(SectorA) : 1);
+            CdRulerChoice outer = new(ParseRing(RingB, what, "zona de afuera"), IsSectorRound ? ParseSector(SectorB) : 1);
             Calibration = _library.ApplyRound(Calibration!, inner, outer);
             RingA = RingB = string.Empty;
             SectorA = SectorB = "1";
@@ -300,8 +341,19 @@ public sealed partial class WizardViewModel : ObservableObject
             $"radio interior {entry.InnerRadiusMm:F6} mm, exterior {entry.OuterRadiusMm:F6} mm");
         CalibrationText = entry.Status == CdCalibrationStatus.Done
             ? $"Calibrado ({radii})."
-            : $"Calibración en curso: falta el disco de la ronda {entry.Round} de 3. "
+            : $"Calibración en curso: falta el disco de la ronda {entry.Round} de {entry.TotalRounds}. "
               + (entry.Note.Length > 0 ? entry.Note + "." : string.Empty);
+        if (entry.Round == CdLinePlan.LineRound)
+        {
+            RoundInstructions =
+                $"Este disco tiene dos zonas con {CdLinePlan.LinesPerSet} líneas cada una. En cada zona hay solo una que sale "
+                + "recta y apunta justo al centro del agujero; las demás se tuercen hacia un lado o el otro. "
+                + "Para elegir, apoyá una regla sobre la línea: el borde de la regla tiene que pasar por el medio del agujero. "
+                + "Para contar: la línea 1 tiene un bloque grueso en las dos puntas y la línea 2 solo en la punta de afuera; "
+                + "seguí contando en ese sentido (cada quinta línea es más gruesa: 5, 10, 15…). Entre la 61 y la 1 queda un hueco "
+                + "sin líneas. Si dudás entre dos, poné el medio (por ejemplo 30,5).";
+            return;
+        }
         CdRulerRoundSpec spec = CdRulerRoundSpec.ForRound(entry.Round);
         RoundInstructions = entry.Round < 3
             ? $"Mirá la cara grabada con buena luz. Hay dos zonas de anillos finos, agrupados de a {CdRulerPlan.RingsPerGroup} "
@@ -315,14 +367,14 @@ public sealed partial class WizardViewModel : ObservableObject
 
     private void RequireSameBatch(OpticalMediaCapacity capacity)
     {
-        if (CdMediaIdentity.From(capacity.CdAtip) is { } loaded && _identity is not null && loaded.Key != _identity.Key)
+        if (CdMediaIdentity.From(capacity.CdAtip) is { } loaded && _identity is not null && loaded.AtipKey != _identity.AtipKey)
             throw new InvalidOperationException("El disco de la grabadora es de otro lote. Volvé a tocar «Detectar disco».");
     }
 
-    private static double ParseRing(string text, string zone)
+    private static double ParseRing(string text, string what, string zone)
     {
         if (!double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double ring) || ring < 1)
-            throw new FormatException($"Escribí el número de anillo de la {zone}.");
+            throw new FormatException($"Escribí el número de {what} de la {zone}.");
         return ring;
     }
 
@@ -417,7 +469,9 @@ public sealed partial class WizardViewModel : ObservableObject
     private async Task BurnAsync()
     {
         if (!_confirm("Grabar el CD",
-            "Se va a grabar el CD-R de la grabadora. No se puede deshacer y el disco no se puede volver a usar. ¿Continuar?"))
+            $"Antes de grabar, mirá el anillo central del disco: el código tiene que ser «{_identity?.RingCode}». "
+            + "Si es otro, cancelá y volvé a detectar el disco (otro molde se calibra aparte).\n\n"
+            + "Se va a grabar el CD-R de la grabadora. No se puede deshacer y el disco no se puede volver a usar. ¿Continuar?"))
             return;
         BitmapSource composite = WizardArtwork.Compose(_picture, Scale, Rotation, WizardArtwork.CompositeSize);
         string compositePath = WizardArtwork.SaveComposite(composite);
@@ -547,7 +601,7 @@ public sealed partial class WizardViewModel : ObservableObject
     {
         if (!CanExportCalibration) return;
         CdCalibrationEntry entry = Calibration!;
-        CdRulerPlan plan = new(entry.RulerRecord);
+        ICdCalibrationDisc plan = CdCalibrationDiscs.Create(entry.RulerRecord);
         string output = Path.Combine(folder, $"calibracion-ronda{entry.Round}.wav");
         await RunExportAsync($"Disco de calibración, ronda {entry.Round}", WizardExportKind.Calibration, output,
             (progress, token) => CdTrackGenerator.GenerateRuler(plan, output, interleave: true, progress, token));
