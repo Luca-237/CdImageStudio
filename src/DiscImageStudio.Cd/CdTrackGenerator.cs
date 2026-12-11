@@ -241,6 +241,32 @@ public static class CdTrackGenerator
             cancellationToken, outputDescription, audioByteOrder, ToneProfile.LegacyBinary);
     }
 
+    /// <summary>Writes a ruler calibration disc as WAV (+CUE) or RAW, plus its <c>.ruler.json</c> record.</summary>
+    public static CdGenerationSummary GenerateRuler(CdRulerPlan plan, string outputPath, bool interleave = true,
+        Action<CdProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        CdGenerationSummary summary = WritePatternFile(outputPath, plan.Nominal, cancellationToken,
+            (file, path, order) => GenerateRulerToStream(plan, file, interleave, progress, cancellationToken, path, order));
+        plan.Record.Save(Path.ChangeExtension(Path.GetFullPath(outputPath), null) + CdRulerRecord.FileSuffix);
+        return summary;
+    }
+
+    /// <summary>Streams a ruler calibration disc for direct burning, in the same format as calibration targets.</summary>
+    public static CdGenerationSummary GenerateRulerToStream(CdRulerPlan plan, Stream output, bool interleave,
+        Action<CdProgress>? progress = null, CancellationToken cancellationToken = default,
+        string outputDescription = "direct-burn-stream", CdAudioByteOrder audioByteOrder = CdAudioByteOrder.BigEndian)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(output);
+        if (!output.CanWrite)
+            throw new ArgumentException("CD output stream must be writable.", nameof(output));
+        CdAudioSamples.Validate(audioByteOrder);
+        plan.Nominal.Validate();
+        return GenerateSamplesToStream(plan.SampleGray, "ruler-calibration", output, plan.Nominal, interleave, progress,
+            cancellationToken, outputDescription, audioByteOrder, ToneProfile.LegacyBinary, useParallelSampling: true);
+    }
+
     private static Func<long, byte> WideBandSampler(CalibrationTarget target, long totalBytes)
     {
         var ranges = target.WideAddressBands.Select(band => band.ByteRange(totalBytes)).ToArray();

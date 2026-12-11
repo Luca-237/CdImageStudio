@@ -16,8 +16,9 @@ internal static class AppHost
         // New jobs must honor the saved cache folder; previously written files keep their
         // paths, which is why switching never migrates old cache.
         TempFiles.TryConfigureCacheDirectory(settings.CacheDirectory);
-        MainWindow window = new(settings, store);
-        InstallFaultHandlers(application, window);
+        // CD Studio opens on the step-by-step wizard; the full editor stays one click away.
+        Wizard.WizardWindow window = new(settings, store);
+        InstallFaultHandlers(application, window.Dispatcher, window.ReportUnhandledFault);
         return application.Run(window);
     }
 
@@ -50,12 +51,16 @@ internal static class AppHost
     /// Unobserved task exceptions do not crash the runtime by default, but reporting them
     /// through the same channel keeps discarded-task failures from disappearing silently.</summary>
     private static void InstallFaultHandlers(Application application, MainWindow window)
+        => InstallFaultHandlers(application, window.Dispatcher, window.ReportUnhandledFault);
+
+    private static void InstallFaultHandlers(Application application, System.Windows.Threading.Dispatcher dispatcher,
+        Action<Exception> reportFault)
     {
         void Report(Exception exception)
         {
             try
             {
-                window.ReportUnhandledFault(exception);
+                reportFault(exception);
             }
             catch
             {
@@ -73,7 +78,7 @@ internal static class AppHost
             args.SetObserved();
             // This event arrives on a finalizer thread; the log and toast live on the UI
             // thread, so the report is marshalled instead of touching view-model state.
-            window.Dispatcher.InvokeAsync(() => Report(args.Exception));
+            dispatcher.InvokeAsync(() => Report(args.Exception));
         };
     }
 }

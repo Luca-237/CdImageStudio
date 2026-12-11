@@ -1,0 +1,218 @@
+<Window x:Class="DiscImageStudio.Wizard.WizardWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CD Studio" Width="1280" Height="820" MinWidth="1080" MinHeight="700"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource BackgroundBrush}"
+        FontFamily="{DynamicResource AppFontFamily}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="Visible" />
+        <Style x:Key="StepPanel" TargetType="StackPanel">
+            <Setter Property="Margin" Value="0,4,0,0" />
+        </Style>
+        <Style x:Key="Gap" TargetType="FrameworkElement">
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="20">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="190" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="560" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Steps -->
+        <StackPanel Grid.Column="0" Grid.RowSpan="2" Margin="0,0,16,0">
+            <TextBlock Text="CD Studio" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <TextBlock Text="CD-R TDK 80 min" Style="{StaticResource HintText}" Margin="0,0,0,20" />
+            <ListBox ItemsSource="{Binding Steps}" SelectedIndex="{Binding StepIndex, Mode=OneWay}"
+                     IsHitTestVisible="False" BorderThickness="0" Background="Transparent">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" FontSize="15" Margin="6,8" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <Button Content="Modo avanzado…" Style="{StaticResource GhostButton}" Margin="0,24,0,0"
+                    HorizontalAlignment="Left" Click="OpenAdvanced_Click" />
+        </StackPanel>
+
+        <!-- Step content -->
+        <Border Grid.Column="1" Style="{StaticResource CardStyle}" Padding="22">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="{Binding StepHeading}" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,14" />
+
+                    <!-- 1. Disc -->
+                    <StackPanel Style="{StaticResource StepPanel}" Visibility="{Binding IsDiscStep, Converter={StaticResource Visible}}">
+                        <Button Content="Detectar disco" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
+                                Command="{Binding DetectDiscCommand}" Margin="0,0,0,14" />
+                        <TextBlock Text="Grabadora" Style="{StaticResource FieldLabel}" />
+                        <TextBlock Text="{Binding DriveText}" Style="{StaticResource BodyText}" Margin="0,0,0,8" TextWrapping="Wrap" />
+                        <TextBlock Text="Disco" Style="{StaticResource FieldLabel}" />
+                        <TextBlock Text="{Binding MediaText}" Style="{StaticResource BodyText}" Margin="0,0,0,8" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding BatchText}" Style="{StaticResource BodyText}" Margin="0,0,0,8" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding CalibrationText}" Style="{StaticResource BodyText}" FontWeight="SemiBold"
+                                   Margin="0,0,0,12" TextWrapping="Wrap" />
+
+                        <Border Style="{StaticResource CardStyle}" Padding="16"
+                                Visibility="{Binding NeedsCalibration, Converter={StaticResource Visible}}">
+                            <StackPanel>
+                                <TextBlock Text="Calibración del lote" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                <TextBlock Text="1. Poné un CD-R virgen del mismo lote y grabá el disco de prueba."
+                                           Style="{StaticResource BodyText}" TextWrapping="Wrap" />
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,14">
+                                    <Button Content="Grabar disco de prueba" Style="{StaticResource PrimaryButton}"
+                                            Command="{Binding BurnCalibrationDiscCommand}" />
+                                    <Button Content="Exportar para otro programa…" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                                            IsEnabled="{Binding CanExportCalibration}" Click="ExportCalibration_Click" />
+                                </StackPanel>
+                                <TextBlock Text="2. Mirá el disco grabado y anotá lo que ves." Style="{StaticResource BodyText}" />
+                                <TextBlock Text="{Binding RoundInstructions}" Style="{StaticResource HintText}" TextWrapping="Wrap"
+                                           Margin="0,6,0,10" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="70" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="Zona de adentro: anillo" VerticalAlignment="Center" Margin="0,0,8,6" />
+                                    <TextBox Grid.Column="1" Text="{Binding RingA, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource CompactTextBox}" Margin="0,0,12,6" />
+                                    <TextBlock Grid.Column="2" Text="sector" VerticalAlignment="Center" Margin="0,0,8,6"
+                                               Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
+                                    <TextBox Grid.Column="3" Text="{Binding SectorA, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource CompactTextBox}" Margin="0,0,0,6"
+                                             Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
+                                    <TextBlock Grid.Row="1" Text="Zona de afuera: anillo" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding RingB, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource CompactTextBox}" Margin="0,0,12,0" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" Text="sector" VerticalAlignment="Center" Margin="0,0,8,0"
+                                               Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
+                                    <TextBox Grid.Row="1" Grid.Column="3" Text="{Binding SectorB, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource CompactTextBox}"
+                                             Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                    <Button Content="Calcular" Style="{StaticResource PrimaryButton}" Command="{Binding ApplyCalibrationCommand}" />
+                                    <Button Content="No se ve ningún anillo nítido" Style="{StaticResource SecondaryButton}"
+                                            Margin="10,0,0,0" Command="{Binding RepeatRoundCommand}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 2. Mode -->
+                    <StackPanel Style="{StaticResource StepPanel}" Visibility="{Binding IsModeStep, Converter={StaticResource Visible}}">
+                        <RadioButton GroupName="Mode" IsChecked="{Binding IsImageOnly}" Margin="0,0,0,4">
+                            <TextBlock Text="Solo imagen" FontSize="15" FontWeight="SemiBold" />
+                        </RadioButton>
+                        <TextBlock Text="Todo el disco es dibujo. Se graba como CD de audio que suena a ruido; es un objeto de colección."
+                                   Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="22,0,0,16" />
+                        <RadioButton GroupName="Mode" IsChecked="{Binding IsDataMode}" Margin="0,0,0,4">
+                            <TextBlock Text="Datos + imagen" FontSize="15" FontWeight="SemiBold" />
+                        </RadioButton>
+                        <TextBlock Text="Los archivos (MP3, WAV, FLAC, fotos…) ocupan un anillo y el dibujo va en el resto. Se escucha en la PC, en el auto y en equipos que leen MP3; no en un reproductor de CD de audio clásico."
+                                   Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="22,0,0,0" />
+                    </StackPanel>
+
+                    <!-- 3. Files -->
+                    <StackPanel Style="{StaticResource StepPanel}" Visibility="{Binding IsContentStep, Converter={StaticResource Visible}}">
+                        <TextBlock Text="Carpeta con los archivos" Style="{StaticResource FieldLabel}" />
+                        <DockPanel Margin="0,0,0,12">
+                            <Button DockPanel.Dock="Right" Content="Elegir carpeta…" Style="{StaticResource SecondaryButton}"
+                                    Margin="8,0,0,0" Click="ChooseFolder_Click" />
+                            <TextBox Text="{Binding DataFolder, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource CompactTextBox}" />
+                        </DockPanel>
+                        <TextBlock Text="Nombre del disco" Style="{StaticResource FieldLabel}" />
+                        <TextBox Text="{Binding VolumeLabel, UpdateSourceTrigger=LostFocus}" Style="{StaticResource CompactTextBox}"
+                                 Width="220" HorizontalAlignment="Left" Margin="0,0,0,12" />
+                        <CheckBox Content="Poner los archivos en el borde de afuera (el dibujo queda en el centro)"
+                                  IsChecked="{Binding FilesAtOuterRing}" Margin="0,0,0,14" />
+                        <ProgressBar Value="{Binding CapacityFraction, Mode=OneWay}" Maximum="1" Height="10" Margin="0,0,0,6" />
+                        <TextBlock Text="{Binding CapacityText}" Style="{StaticResource HintText}" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <!-- 4. Design -->
+                    <StackPanel Style="{StaticResource StepPanel}" Visibility="{Binding IsDesignStep, Converter={StaticResource Visible}}">
+                        <DockPanel Margin="0,0,0,14">
+                            <Button DockPanel.Dock="Right" Content="Elegir imagen…" Style="{StaticResource PrimaryButton}"
+                                    Margin="8,0,0,0" Click="ChooseImage_Click" />
+                            <TextBox Text="{Binding ImagePath, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource CompactTextBox}" />
+                        </DockPanel>
+                        <TextBlock Text="Tamaño" Style="{StaticResource FieldLabel}" />
+                        <Slider Minimum="0.4" Maximum="2.5" Value="{Binding Scale}" Margin="0,0,0,12" />
+                        <TextBlock Text="Giro" Style="{StaticResource FieldLabel}" />
+                        <Slider Minimum="-180" Maximum="180" Value="{Binding Rotation}" Margin="0,0,0,12" />
+                        <TextBlock Text="Brillo" Style="{StaticResource FieldLabel}" />
+                        <Slider Minimum="-64" Maximum="64" Value="{Binding Brightness}" Margin="0,0,0,12" />
+                        <CheckBox Content="Modo foto (tramado para tonos intermedios)" IsChecked="{Binding PhotoDither}" Margin="0,0,0,8" />
+                        <TextBlock Text="La parte azul de la vista previa es donde van los archivos: ahí no hay dibujo."
+                                   Style="{StaticResource HintText}" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <!-- 5. Burn -->
+                    <StackPanel Style="{StaticResource StepPanel}" Visibility="{Binding IsBurnStep, Converter={StaticResource Visible}}">
+                        <TextBlock Text="{Binding SummaryText}" Style="{StaticResource BodyText}" TextWrapping="Wrap" Margin="0,0,0,16" />
+                        <TextBlock Text="Poné un CD-R virgen del mismo lote en la grabadora." Style="{StaticResource BodyText}" Margin="0,0,0,12" />
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Grabar CD" Style="{StaticResource PrimaryButton}" Command="{Binding BurnCommand}" MinWidth="160" />
+                            <Button Content="Cancelar" Style="{StaticResource DangerButton}" Margin="10,0,0,0"
+                                    Command="{Binding CancelBurnCommand}"
+                                    Visibility="{Binding IsBurning, Converter={StaticResource Visible}}" />
+                        </StackPanel>
+                        <Border Style="{StaticResource CardStyle}" Padding="16" Margin="0,22,0,0">
+                            <StackPanel>
+                                <TextBlock Text="Plan B: grabar con otro programa" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                           Text="Genera el archivo listo para ImgBurn u otro grabador: .wav + .cue si es solo imagen, .iso si es datos + imagen. Al lado deja COMO-GRABAR.txt con los pasos. Ocupa unos 850 MB en el disco de la PC." />
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="Exportar archivo…" Style="{StaticResource SecondaryButton}"
+                                            IsEnabled="{Binding CanExport}" Click="Export_Click" />
+                                    <Button Content="Ver guía de grabación" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                                            Click="ShowGuide_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Burn progress, shared by calibration discs and the final CD -->
+                    <StackPanel Margin="0,18,0,0" Visibility="{Binding IsBurning, Converter={StaticResource Visible}}">
+                        <ProgressBar Value="{Binding Progress, Mode=OneWay}" Maximum="1" Height="12" Margin="0,0,0,6" />
+                        <TextBlock Text="{Binding ProgressText}" Style="{StaticResource HintText}" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Constant preview -->
+        <StackPanel Grid.Column="2" Margin="16,0,0,0">
+            <TextBlock Text="Vista previa de la cara grabada" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
+            <Border CornerRadius="8" ClipToBounds="True" Background="{DynamicResource DiscCanvasBackdropBrush}">
+                <Image Source="{Binding Preview}" Width="520" Height="520" Stretch="Uniform" />
+            </Border>
+            <TextBlock Text="El resultado real depende de la luz y del ángulo." Style="{StaticResource HintText}" Margin="0,8,0,0" />
+        </StackPanel>
+
+        <!-- Status and navigation -->
+        <DockPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,14,0,0">
+            <Button DockPanel.Dock="Right" Content="{Binding NextLabel}" Style="{StaticResource PrimaryButton}"
+                    Command="{Binding NextCommand}" MinWidth="120" Margin="8,0,0,0" />
+            <Button DockPanel.Dock="Right" Content="Atrás" Style="{StaticResource SecondaryButton}"
+                    Command="{Binding BackCommand}" MinWidth="100" />
+            <TextBlock Text="{Binding StatusText}" Style="{StaticResource BodyText}" TextWrapping="Wrap"
+                       VerticalAlignment="Center" Margin="0,0,16,0" />
+        </DockPanel>
+    </Grid>
+</Window>

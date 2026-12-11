@@ -19,6 +19,27 @@ if (args is ["--test-media-identification"])
     return;
 }
 
+if (args is ["--test-ruler"])
+{
+    CdRulerCalibrationTests.Run();
+    return;
+}
+
+if (args is ["--test-wizard"])
+{
+    Exception? wizardFailure = null;
+    Thread wizardThread = new(() =>
+    {
+        try { WizardFlowTests.Run(); }
+        catch (Exception exception) { wizardFailure = exception; }
+    });
+    wizardThread.SetApartmentState(ApartmentState.STA);
+    wizardThread.Start();
+    wizardThread.Join();
+    if (wizardFailure is not null) throw wizardFailure;
+    return;
+}
+
 if (args is ["--test-toast"])
 {
     ToastHostTests.Run();

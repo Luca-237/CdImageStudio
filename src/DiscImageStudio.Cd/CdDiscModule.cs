@@ -97,6 +97,33 @@ public sealed class CdDiscModule : IOpticalDiscModule
                     new("byte-step", "Byte sampling interval", DiscOptionValueType.Integer, DefaultValue: "48"),
                     new("deinterleave", "Undo CD-DA delay interleave", DiscOptionValueType.Boolean, DefaultValue: "true"),
                 ]),
+            new DiscCommandDescriptor(
+                "cd-ruler-generate",
+                "Generate a ruler calibration disc",
+                "Writes a WAV/CUE ruler disc and its .ruler.json record; round 1 needs no prior calibration.",
+                DiscModuleCapabilities.RawTrackGeneration,
+                [
+                    new("output", "Audio track (.wav/.raw)", DiscOptionValueType.OutputFile, Required: true),
+                    new("round", "Ruler round", DiscOptionValueType.Integer, DefaultValue: "1", Unit: "1..3"),
+                    new("r0", "Current inner radius", DiscOptionValueType.Decimal, DefaultValue: "24.9", Unit: "mm"),
+                    new("r1", "Current outer radius", DiscOptionValueType.Decimal, DefaultValue: "57.8", Unit: "mm"),
+                    new("sectors", "Geometry sectors (ATIP)", DiscOptionValueType.Integer, DefaultValue: "359849"),
+                    new("usable-sectors", "Output sectors within the geometry", DiscOptionValueType.Integer),
+                    new("interleave", "CD-DA delay interleave", DiscOptionValueType.Boolean, DefaultValue: "true"),
+                ]),
+            new DiscCommandDescriptor(
+                "cd-ruler-solve",
+                "Solve a ruler calibration disc",
+                "Turns the crispest ring of each zone into radii and writes the next round's record.",
+                DiscModuleCapabilities.None,
+                [
+                    new("record", "Ruler record (.ruler.json)", DiscOptionValueType.InputFile, Required: true),
+                    new("a-ring", "Crispest ring of the inner zone (decimal allowed)", DiscOptionValueType.Decimal, Required: true),
+                    new("a-sector", "Its sector (round 3)", DiscOptionValueType.Integer, DefaultValue: "1"),
+                    new("b-ring", "Crispest ring of the outer zone (decimal allowed)", DiscOptionValueType.Decimal, Required: true),
+                    new("b-sector", "Its sector (round 3)", DiscOptionValueType.Integer, DefaultValue: "1"),
+                    new("output", "Next round record", DiscOptionValueType.OutputFile),
+                ]),
         ]);
 
     public DiscModuleDescriptor Descriptor => ModuleDescriptor;
@@ -114,6 +141,8 @@ public sealed class CdDiscModule : IOpticalDiscModule
             "cd-generate" => Generate(request, options, progress, cancellationToken),
             "cd-preview-warp" => PreviewWarp(request, options, progress, cancellationToken),
             "cd-preview-track" => PreviewTrack(request, options, progress, cancellationToken),
+            "cd-ruler-generate" => RulerGenerate(request, options, progress, cancellationToken),
+            "cd-ruler-solve" => RulerSolve(request, options),
             _ => throw new ArgumentException(
                 $"CD module does not support command '{request.Command}'.",
                 nameof(request)),
@@ -139,6 +168,47 @@ public sealed class CdDiscModule : IOpticalDiscModule
             ReadFilePosition(options));
         DiscImageResult result = CdImageGenerator.Generate(image, progress, cancellationToken);
         return new DiscJobResult(ModuleId, request.Command, 0, result.Summary, result.OutputPath);
+    }
+
+    private static DiscJobResult RulerGenerate(
+        DiscJobRequest request,
+        CdCommandOptions options,
+        IProgress<DiscJobProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        CdRulerRecord record = new(
+            options.GetInt("round", 1),
+            options.GetDouble("r0", 24.9),
+            options.GetDouble("r1", 57.8),
+            options.GetLong("sectors", 359849),
+            options.Contains("usable-sectors") ? options.GetLong("usable-sectors", 0) : null);
+        CdRulerPlan plan = new(record);
+        string output = Path.GetFullPath(options.Require("output"));
+        progress?.Report(new DiscJobProgress(ModuleId, "generate", plan.Describe()));
+        CdGenerationSummary summary = CdTrackGenerator.GenerateRuler(plan, output,
+            options.GetBoolean("interleave", true), cancellationToken: cancellationToken);
+        return new DiscJobResult(ModuleId, request.Command, 0,
+            plan.Describe() + $"Ruler disc written: {summary.OutputTrack} ({summary.Elapsed.TotalSeconds:F0} s)", output);
+    }
+
+    private static DiscJobResult RulerSolve(DiscJobRequest request, CdCommandOptions options)
+    {
+        string recordPath = Path.GetFullPath(options.Require("record"));
+        CdRulerPlan plan = new(CdRulerRecord.Load(recordPath));
+        CdRulerChoice inner = new(options.GetDouble("a-ring", 0), options.GetInt("a-sector", 1));
+        CdRulerChoice outer = new(options.GetDouble("b-ring", 0), options.GetInt("b-sector", 1));
+        if (plan.IsNearEdge(plan.Spec.InnerZone.Id, inner) || plan.IsNearEdge(plan.Spec.OuterZone.Id, outer))
+            throw new InvalidOperationException(
+                "The chosen ring is at the edge of this round's range; repeat the previous round instead of continuing.");
+        CdRulerRecord next = plan.Solve(inner, outer);
+        string output = options.Contains("output")
+            ? Path.GetFullPath(options.Require("output"))
+            : recordPath[..^CdRulerRecord.FileSuffix.Length] + $"-next{CdRulerRecord.FileSuffix}";
+        next.Save(output);
+        string summary = string.Create(CultureInfo.InvariantCulture,
+            $"Solved round {plan.Spec.Round}: r0={next.InnerRadiusMm:F6} mm, r1={next.OuterRadiusMm:F6} mm. "
+            + $"Next round {next.Round} record: {output}");
+        return new DiscJobResult(ModuleId, request.Command, 0, summary, output);
     }
 
     private static DiscJobResult PreviewWarp(
