@@ -1,7 +1,7 @@
 <div align="center">
 
 <p align="center">
-  <a href="../README.md" title="简体中文" aria-label="简体中文">简</a> ·
+  <a href="README.zh-CN.md" title="简体中文" aria-label="简体中文">简</a> ·
   <a href="README.zh-TW.md" title="繁體中文" aria-label="繁體中文">繁</a> ·
   <a href="README.en.md" title="English" aria-label="English">EN</a> ·
   <a href="README.ja.md" title="日本語" aria-label="日本語">JA</a> ·
