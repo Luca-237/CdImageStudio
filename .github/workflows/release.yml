@@ -154,6 +154,11 @@ jobs:
             }
             Copy-Item -LiteralPath $path -Destination (Join-Path $directory $package)
             $hashes += $line
+            if ($package -ceq "DiscImageStudio-$($metadata.Tag)-win-x64.exe") {
+              $stableExe = 'DiscImageStudio-win-x64.exe'
+              Copy-Item -LiteralPath $path -Destination (Join-Path $directory $stableExe)
+              $hashes += "$hash  $stableExe"
+            }
           }
           $checksum = $hashes -join "`n"
           [IO.File]::WriteAllText($manifest, "$checksum`n", [Text.UTF8Encoding]::new($false))
@@ -283,15 +288,15 @@ jobs:
           $assets = @(Get-ChildItem -Path 'release/*.exe','release/*.tar.gz' -File | ForEach-Object FullName)
           $assets += 'release/latest.json'
           $assets += 'release/SHA256SUMS.txt'
-          $options = @('--title', "Disc Image Studio $env:RELEASE_TAG", '--notes-file', 'release/release-notes.md')
+          $options = @('--title', "CD Studio $env:RELEASE_TAG", '--notes-file', 'release/release-notes.md')
           if ($existing.Count -eq 1) {
             gh release upload $env:RELEASE_TAG @assets --clobber
             if ($LASTEXITCODE -ne 0) { throw 'Release asset upload failed.' }
-            gh release edit $env:RELEASE_TAG @options --draft=true "--prerelease=$env:IS_PRERELEASE"
+            gh release edit $env:RELEASE_TAG @options --draft=false "--prerelease=$env:IS_PRERELEASE"
           } else {
-            $options += @('--draft', '--verify-tag', '--target', $env:RELEASE_COMMIT)
+            $options += @('--verify-tag', '--target', $env:RELEASE_COMMIT)
             if ($env:IS_PRERELEASE -eq 'true') { $options += '--prerelease' }
             gh release create $env:RELEASE_TAG @assets @options
           }
-          if ($LASTEXITCODE -ne 0) { throw 'Saving the draft release failed.' }
-          "Draft ready: https://github.com/$env:GH_REPO/releases" >> $env:GITHUB_STEP_SUMMARY
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the release failed.' }
+          "Release published: https://github.com/$env:GH_REPO/releases/tag/$env:RELEASE_TAG" >> $env:GITHUB_STEP_SUMMARY

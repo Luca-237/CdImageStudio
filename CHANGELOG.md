@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [1.8.1] - 2026-12-11
+
+### Español
+
+- Asistente paso a paso en español para CD-R de 80 min / 700 MB (CD Studio).
+- Calibración por lote con discos de prueba de anillos y líneas radiales.
+- Publicación automática del ejecutable portable para Windows 10 / 11 (`win-x64`) en GitHub Releases.
+
 ### 中文
 
 - 从上游 Issue 与 Discussions「贡献参数」区收录 18 套同时提供 MID 与圈码的参数：4 套 CD、12 套 DVD 与 2 套蓝光，包括惠普、联想、PHILIPS、SONY、香蕉、RONEVER、VPL、Mr.DATA、徕德、威宝、三菱与铼德等盘片。

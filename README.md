@@ -6,6 +6,7 @@
 
 Graba un dibujo visible en la cara de datos del CD, solo o junto con tu música, siguiendo un asistente paso a paso.
 
+[![Descargar para Windows](https://img.shields.io/badge/Descargar-Windows%2010%20%2F%2011%20(.exe)-0078d6?style=flat-square)](https://github.com/Luca-237/CdImageStudio/releases/latest/download/DiscImageStudio-win-x64.exe)
 ![Idioma: español](https://img.shields.io/badge/Idioma-Espa%C3%B1ol-c60b1e?style=flat-square)
 ![Disco: CD-R 80 min / 700 MB](https://img.shields.io/badge/Disco-CD--R%2080%20min%20%2F%20700%20MB-555555?style=flat-square)
 ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d6?style=flat-square)
@@ -84,6 +85,13 @@ Si la grabación integrada falla, o querés grabar en otra PC, el paso 5 exporta
 
 Junto al archivo queda `COMO-GRABAR.txt` con los pasos para grabarlo con ImgBurn según el modo. Los discos
 de calibración también se pueden exportar así.
+
+## Descarga
+
+Descargá el ejecutable portable para **Windows 10 / 11 (64 bits)**:
+
+- **[Descargar CD Studio para Windows (`DiscImageStudio-win-x64.exe`)](https://github.com/Luca-237/CdImageStudio/releases/latest/download/DiscImageStudio-win-x64.exe)**
+- [Ver todas las versiones y sumas SHA-256 (Releases)](https://github.com/Luca-237/CdImageStudio/releases)
 
 ## Requisitos
 
