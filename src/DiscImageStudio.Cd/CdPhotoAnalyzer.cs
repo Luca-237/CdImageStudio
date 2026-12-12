@@ -480,7 +480,7 @@ public static class CdPhotoAnalyzer
     private static List<(double Guide, double Seen)> FindGuides(CdSpiralPlan plan, CdPhotoImage photo, Frame frame,
         CentreCurve centres, double step)
     {
-        double reach = plan.IsSearch ? 0.8 : 0.5;
+        double reach = 0.3;
         List<(double, double)> found = [];
         foreach (double guide in plan.GuideRadii)
         {
@@ -575,11 +575,20 @@ public static class CdPhotoAnalyzer
         {
             _ = start;
             _ = step;
-            // The hole, and each guide circle where the guessed track puts it: within micrometres on a fine disc,
-            // within about half a millimetre on a search disc.
-            double reach = plan.IsSearch ? 0.85 : 0.6;
+            // The hole; on a search disc the start and end of the drawing and the dark ring between the zones; on a
+            // fine disc each guide circle, which sits where the guessed track puts it within micrometres (the
+            // window stays clear of the half-moon's flips, half a millimetre away).
             List<(double From, double To)> anchors = [(5.8, 9.4)];
-            foreach (double guide in plan.GuideRadii) anchors.Add((guide - reach, guide + reach));
+            if (plan.IsSearch)
+            {
+                anchors.Add((CdSpiralPlan.InnerZoneStartMm - 1.2, CdSpiralPlan.InnerZoneStartMm + 1.2));
+                anchors.Add((CdSpiralPlan.InnerZoneEndMm - 1.0, CdSpiralPlan.OuterZoneStartMm + 1.0));
+                anchors.Add((plan.OuterEndMm - 1.2, Math.Min(end, plan.OuterEndMm + 1.2)));
+            }
+            else
+            {
+                foreach (double guide in plan.GuideRadii) anchors.Add((guide - 0.3, guide + 0.3));
+            }
 
             double pixel = frame.MillimetresPerPixel;
             List<(double Radius, double Du, double Dv, double Weight)> found = [];
@@ -591,23 +600,32 @@ public static class CdPhotoAnalyzer
             });
             List<(double Radius, double Du, double Dv, double Weight)> used = found.Where(x => x.Weight > 0.05).ToList();
             if (used.Count == 0) return new CentreCurve(0, 0, 0, 0);
-            for (int round = 0; ; round++)
+            if (Trace is { } trace)
+                foreach ((double r, double du, double dv, double w) in found.OrderBy(x => x.Radius))
+                    trace(FormattableString.Invariant($"centre r={r:F1} du={du:F3} dv={dv:F3} w={w:F2}"));
+            // Weights only say an edge was found; past a point they would let one strong misread pull the curve.
+            double cap = used.Select(x => x.Weight).Order().ElementAt(used.Count / 2) * 2;
+            used = used.Select(x => x with { Weight = Math.Min(x.Weight, cap) }).ToList();
+            // Drop the worst point, one at a time, until the curve passes within 0.1 mm of every one left.
+            while (true)
             {
                 (double u0, double ku) = FitQuadratic(used.Select(x => (x.Radius, x.Du, x.Weight)).ToList());
                 (double v0, double kv) = FitQuadratic(used.Select(x => (x.Radius, x.Dv, x.Weight)).ToList());
                 CentreCurve curve = new(u0, v0, ku, kv);
-                if (Trace is { } trace && round == 0)
-                    foreach ((double r, double du, double dv, double w) in found)
-                        trace(FormattableString.Invariant($"centre r={r:F1} du={du:F3} dv={dv:F3} w={w:F2}"));
-                if (round == 3) return curve;
-                List<(double Radius, double Du, double Dv, double Weight)> kept = used.Where(x =>
+                (double Radius, double Du, double Dv, double Weight) worst = used.MaxBy(x => Miss(curve, x.Radius, x.Du, x.Dv));
+                if (used.Count <= 3 || Miss(curve, worst.Radius, worst.Du, worst.Dv) < 0.1)
                 {
-                    (double pu, double pv) = curve.At(x.Radius);
-                    return Math.Abs(pu - x.Du) < 0.1 && Math.Abs(pv - x.Dv) < 0.1;
-                }).ToList();
-                if (kept.Count < Math.Min(3, used.Count) || kept.Count == used.Count) return curve;
-                used = kept;
+                    Trace?.Invoke(FormattableString.Invariant($"centre curve: {used.Count} of {found.Count} points, u {u0:F3}{ku:+0.00000;-0.00000}r2, v {v0:F3}{kv:+0.00000;-0.00000}r2"));
+                    return curve;
+                }
+                used.Remove(worst);
             }
+        }
+
+        private static double Miss(CentreCurve curve, double radius, double du, double dv)
+        {
+            (double pu, double pv) = curve.At(radius);
+            return Math.Max(Math.Abs(pu - du), Math.Abs(pv - dv));
         }
 
         private static (double A, double K) FitQuadratic(List<(double Radius, double Value, double Weight)> points)

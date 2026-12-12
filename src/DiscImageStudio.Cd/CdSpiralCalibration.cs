@@ -30,9 +30,11 @@ public sealed class CdSpiralPlan : ICdCalibrationDisc
     public const double FlipWidthMm = 1.0;
 
     /// <summary>
-    /// Thin dark circles every 2 mm. A faint half-moon averages to the same grey around every circle, so on its
-    /// own it shows no circular edge; these give the photo analysis the disc centre (a tilted camera moves it
-    /// ring by ring) and, on a fine disc, the exact scale.
+    /// Thin dark circles every 2 mm on a fine disc, in the middle of an inverted ring (away from where the
+    /// half-moon flips, whose edge would be mistaken for them). A faint half-moon averages to the same grey around
+    /// every circle, so on its own it shows no circular edge; these give the photo analysis the disc centre (a
+    /// tilted camera moves it ring by ring) and the exact scale. A search disc has none: they would hide the
+    /// places where its swirl straightens.
     /// </summary>
     public const double GuideSpacingMm = 2.0, GuideWidthMm = 0.15;
 
@@ -67,11 +69,13 @@ public sealed class CdSpiralPlan : ICdCalibrationDisc
             ]
             : [Zone.Straight(InnerZoneStartMm, OuterEndMm, FlipWidthMm)];
         List<double> guides = [];
-        foreach (Zone zone in _zones)
-            for (double radius = zone.Start + GuideSpacingMm; radius < zone.End - 0.5; radius += GuideSpacingMm)
+        if (!IsSearch)
+            for (double radius = InnerZoneStartMm + GuideOffsetMm; radius < OuterEndMm - 1.0; radius += GuideSpacingMm)
                 guides.Add(radius);
         GuideRadii = guides;
     }
+
+    private const double GuideOffsetMm = GuideSpacingMm + (FlipWidthMm / 2);
 
     /// <summary>Guessed radii of the thin guide circles.</summary>
     public IReadOnlyList<double> GuideRadii { get; }
@@ -94,8 +98,9 @@ public sealed class CdSpiralPlan : ICdCalibrationDisc
         foreach (Zone zone in _zones)
         {
             if (guessRadius < zone.Start || guessRadius >= zone.End) continue;
-            double fromGuide = Math.IEEERemainder(guessRadius - zone.Start, GuideSpacingMm);
-            if (Math.Abs(fromGuide) < GuideWidthMm / 2 && guessRadius > zone.Start + 1 && guessRadius < zone.End - 0.5) return Dark;
+            if (!IsSearch && guessRadius > zone.Start + GuideOffsetMm - 1 && guessRadius < OuterEndMm - 1.0
+                && Math.Abs(Math.IEEERemainder(guessRadius - zone.Start - GuideOffsetMm, GuideSpacingMm)) < GuideWidthMm / 2)
+                return Dark;
             bool dark = IsDarkAngle(_scale * zone.Phase(guessRadius));
             if (zone.Flipped(guessRadius)) dark = !dark;
             return dark ? Dark : Light;
