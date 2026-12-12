@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [1.8.2] - 2026-12-11
+
 ### Español
 
 - Calibración: el cuarto disco (líneas rectas) ya no se traba con «The outer band must end inside the written
