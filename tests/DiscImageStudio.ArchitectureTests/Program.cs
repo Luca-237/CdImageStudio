@@ -33,16 +33,7 @@ if (args is ["--test-lines"])
 
 if (args is ["--test-wizard"])
 {
-    Exception? wizardFailure = null;
-    Thread wizardThread = new(() =>
-    {
-        try { WizardFlowTests.Run(); }
-        catch (Exception exception) { wizardFailure = exception; }
-    });
-    wizardThread.SetApartmentState(ApartmentState.STA);
-    wizardThread.Start();
-    wizardThread.Join();
-    if (wizardFailure is not null) throw wizardFailure;
+    RunWizardTests();
     return;
 }
 
@@ -399,9 +390,27 @@ UpdateTests.Run();
 RelocalizationTests.Run();
 CalibrationReturnButtonTests.Run();
 BurnWriteSpeedSelectionTests.Run();
+CdRulerCalibrationTests.Run();
+CdLineCalibrationTests.Run();
+RunWizardTests();
 
 Console.WriteLine("architecture-selftest: all checks passed");
 return;
+
+// The CD Studio wizard view model needs an STA thread.
+static void RunWizardTests()
+{
+    Exception? wizardFailure = null;
+    Thread wizardThread = new(() =>
+    {
+        try { WizardFlowTests.Run(); }
+        catch (Exception exception) { wizardFailure = exception; }
+    });
+    wizardThread.SetApartmentState(ApartmentState.STA);
+    wizardThread.Start();
+    wizardThread.Join();
+    if (wizardFailure is not null) throw wizardFailure;
+}
 
 static void Equal<T>(T expected, T actual, string name)
     where T : notnull

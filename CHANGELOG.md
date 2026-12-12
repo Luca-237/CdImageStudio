@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Español
+
+- Calibración: el cuarto disco (líneas rectas) ya no se traba con «The outer band must end inside the written
+  area of the disc» en discos cuya pista termina antes de 57,5 mm; la zona de afuera se acorta para entrar en la
+  parte grabada. En los demás discos no cambia, y los discos de las rondas 1 a 3 siguen siendo los mismos.
+- Calibración: los números de cada disco quedan guardados con la geometría del disco del que salieron. Nuevos
+  botones «Corregir el número anterior» y «Volver a escribir todo desde la primera ronda», que no graban nada.
+- Calibración: «Grabar otra vez la ronda anterior» avisa que hace falta un disco nuevo y pide confirmar antes
+  de aceptar números del disco viejo, que antes corrían la calibración cada vez que se cargaban.
+- Calibración: números fuera de rango, lecturas que no permiten armar el disco siguiente y geometrías poco
+  comunes se explican en español en el momento de cargarlos. Un anillo de la punta en la ronda 1 ya no deja la
+  calibración en un círculo sin salida.
+
 ## [1.8.1] - 2026-12-11
 
 ### Español

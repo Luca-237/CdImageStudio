@@ -32,8 +32,9 @@ public sealed record CdLineSet(string Id, double InnerRadiusMm, double OuterRadi
 /// picture sharp but slightly twisted (straight lines bend, a few degrees from centre to edge). Here every
 /// line of a band is drawn with a slightly different geometry: only the right one comes out as a straight
 /// line pointing at the centre of the hole; the others lean one way or the other. The inner band measures the
-/// twist between 26 and 40.5 mm, the outer band between 42 and 57 mm; each band varies the geometry in a
-/// direction that leaves the other band's twist unchanged, so the two answers are independent.
+/// twist between 26 and 40.5 mm, the outer band between 42 and 57 mm (or up to half a millimetre before the end
+/// of the written area, on discs whose track ends before 57.5 mm); each band varies the geometry in a direction
+/// that leaves the other band's twist unchanged, so the two answers are independent.
 /// See docs/CALIBRACION_REGLA.md.
 /// </summary>
 public sealed class CdLinePlan : ICdCalibrationDisc
@@ -56,8 +57,17 @@ public sealed class CdLinePlan : ICdCalibrationDisc
 
     public static readonly CdLineSet InnerSet = new("A", 26.0, 40.5, 0);
 
-    /// <summary>Half a spacing apart, so a line of one band never continues a line of the other.</summary>
+    /// <summary>
+    /// The outer band at its full size. Half a spacing apart from the inner band, so a line of one band never
+    /// continues a line of the other. <see cref="OuterBand"/> is the band actually drawn on a given disc.
+    /// </summary>
     public static readonly CdLineSet OuterSet = new("B", 42.0, 57.0, Math.PI / LinesPerSet);
+
+    /// <summary>Blank kept between the outer band and the end of the written area.</summary>
+    public const double OuterBandMarginMm = 0.5;
+
+    /// <summary>Shortest outer band that still measures its twist (a ruler round needs the disc to reach 56 mm).</summary>
+    public const double MinimumOuterBandMm = 10.0;
 
     private readonly SetGeometry _inner, _outer;
     private readonly long _separatorStart, _separatorEnd;
@@ -71,19 +81,26 @@ public sealed class CdLinePlan : ICdCalibrationDisc
         Nominal = new CdDiscParameters(record.InnerRadiusMm, record.OuterRadiusMm, record.Sectors,
             ImageOuterRadiusMm: record.OuterRadiusMm, UsableSectors: record.UsableSectors);
         Nominal.Validate();
-        if (OuterSet.OuterRadiusMm >= Nominal.OutputOuterRadiusMm)
-            throw new ArgumentException("The outer band must end inside the written area of the disc.");
+        // Discs whose track ends before 57.5 mm (shorter pitch or slower scanning) still get the whole band, cut
+        // short before the end of the written area; on every other disc the band is the full 42-57 mm.
+        double outerEnd = Math.Min(OuterSet.OuterRadiusMm, Nominal.OutputOuterRadiusMm - OuterBandMarginMm);
+        if (!(outerEnd - OuterSet.InnerRadiusMm >= MinimumOuterBandMm))
+            throw new ArgumentException(string.Create(CultureInfo.InvariantCulture,
+                $"The written area of the disc ends at {Nominal.OutputOuterRadiusMm:F3} mm, too close to the centre "
+                + $"for the outer band ({OuterSet.InnerRadiusMm} mm + {MinimumOuterBandMm} mm)."), nameof(record));
+        InnerBand = InnerSet;
+        OuterBand = OuterSet with { OuterRadiusMm = outerEnd };
 
         // Twist of a band = θ(end) − θ(start). Its gradient with respect to (r0, R) gives the 2×2 system whose
         // inverse columns change one band's twist by exactly one radian and the other band's not at all.
-        (double u0, double uR) = TwistGradient(InnerSet);
-        (double v0, double vR) = TwistGradient(OuterSet);
+        (double u0, double uR) = TwistGradient(InnerBand);
+        (double v0, double vR) = TwistGradient(OuterBand);
         double det = u0 * vR - uR * v0;
         if (Math.Abs(det) < 1e-9) throw new InvalidOperationException("Degenerate line calibration geometry.");
         InnerDirection = (vR / det, -v0 / det);
         OuterDirection = (-uR / det, u0 / det);
-        _inner = new SetGeometry(this, InnerSet, InnerDirection);
-        _outer = new SetGeometry(this, OuterSet, OuterDirection);
+        _inner = new SetGeometry(this, InnerBand, InnerDirection);
+        _outer = new SetGeometry(this, OuterBand, OuterDirection);
         _separatorStart = ByteAt(SeparatorInnerMm);
         _separatorEnd = ByteAt(SeparatorOuterMm);
     }
@@ -91,6 +108,12 @@ public sealed class CdLinePlan : ICdCalibrationDisc
     public CdRulerRecord Record { get; }
 
     public CdDiscParameters Nominal { get; }
+
+    /// <summary>The inner band drawn on this disc (always <see cref="InnerSet"/>).</summary>
+    public CdLineSet InnerBand { get; }
+
+    /// <summary>The outer band drawn on this disc: <see cref="OuterSet"/>, cut short on discs that end early.</summary>
+    public CdLineSet OuterBand { get; }
 
     /// <summary>Change of (r0, R) in mm that adds one radian of twist to the inner band only.</summary>
     public (double InnerMm, double OuterMm) InnerDirection { get; }
@@ -150,9 +173,9 @@ public sealed class CdLinePlan : ICdCalibrationDisc
         var text = new System.Text.StringBuilder();
         text.AppendLine(CultureInfo.InvariantCulture,
             $"Round {LineRound} (straight lines): r0={Nominal.InnerRadiusMm:F6} r1={Nominal.OuterRadiusMm:F6} sectors={Nominal.Sectors}");
-        foreach ((CdLineSet set, (double i, double o) d) in new[] { (InnerSet, InnerDirection), (OuterSet, OuterDirection) })
+        foreach ((CdLineSet set, (double i, double o) d) in new[] { (InnerBand, InnerDirection), (OuterBand, OuterDirection) })
             text.AppendLine(CultureInfo.InvariantCulture,
-                $"Band {set.Id}: {set.InnerRadiusMm}-{set.OuterRadiusMm} mm, {LinesPerSet} lines, "
+                $"Band {set.Id}: {set.InnerRadiusMm}-{set.OuterRadiusMm:0.###} mm, {LinesPerSet} lines, "
                 + $"twist step {TwistStepRadians * 180 / Math.PI:F2} deg = ({d.i * TwistStepRadians * 1000:F5}, {d.o * TwistStepRadians * 1000:F5}) um");
         return text.ToString();
     }

@@ -71,6 +71,11 @@ de milímetro alcanza para que el dibujo salga torcido. Por eso CD Studio calibr
 - Un molde nuevo de una fábrica que ya calibraste, o de una fábrica que el proyecto original midió, se
   calibra con 2 discos.
 - La calibración queda guardada en la PC: los próximos discos del mismo lote no gastan discos de prueba.
+- Si escribiste mal un número, se corrige sin gastar discos: «Corregir el número anterior» vuelve al disco
+  de esa ronda, y «Volver a escribir todo desde la primera ronda» permite cargar de nuevo los números de los
+  discos que ya grabaste. «Grabar otra vez la ronda anterior» es solo para cuando un disco no se lee.
+- Los discos cuya pista termina antes de 57,5 mm también se calibran: la zona de afuera del cuarto disco se
+  acorta para entrar en la parte grabada.
 - En simulación el dibujo queda torcido menos de 1,5° si leés bien las líneas, y entre 2° y 4° si te
   equivocás por una.
 

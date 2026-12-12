@@ -7,8 +7,10 @@ using DiscImageStudio.Cd;
 using DiscImageStudio.Wizard;
 
 /// <summary>
-/// Drives the CD Studio wizard with a fake drive: batch detection from ATIP, three ruler rounds
-/// read off a simulated "true" disc, then a data + image burn request. Must run on an STA thread.
+/// Drives the CD Studio wizard with a fake drive: batch detection from ATIP, three ruler rounds and the
+/// straight-line round read off a simulated "true" disc, then a data + image burn request. Also the ways
+/// back without burning (correct the last numbers, type everything again from the first disc) and a disc
+/// whose track ends before 57 mm. Must run on an STA thread.
 /// </summary>
 internal static class WizardFlowTests
 {
@@ -23,6 +25,10 @@ internal static class WizardFlowTests
         {
             GuideTexts();
             LibraryStarts(folder);
+            ShortTrackDisc(folder);
+            CorrectionsWithoutBurning(folder);
+            LegacyCalibrationRestart(folder);
+            WizardCorrections(folder);
             WizardFlow(folder);
         }
         finally
@@ -59,6 +65,202 @@ internal static class WizardFlowTests
         Require(sibling is { Round: 3, Status: CdCalibrationStatus.InProgress, InnerRadiusMm: 25.1, OuterRadiusMm: 58.0 },
             "another mould with the same ATIP starts at round 3 from the calibrated one");
         Require(new CdMediaIdentity("97m26s66f", "x", 1, false).KnownFactory == "CMC Magnetics", "known factory is named");
+    }
+
+    /// <summary>
+    /// A disc whose track ends at 56.9 mm (shorter pitch): read perfectly, the ruler rounds lead below 57 mm, where
+    /// the full straight-line band used to be refused ("The outer band must end inside the written area").
+    /// </summary>
+    private static void ShortTrackDisc(string folder)
+    {
+        CdDiscParameters truth = new(24.62, 56.90, 359849);
+        CdCalibrationLibrary library = new(Path.Combine(folder, "short.json"));
+        CdCalibrationEntry entry = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "SHORT-0001"));
+        entry = library.ApplyRound(entry, Read(entry, truth).Inner, Read(entry, truth).Outer);
+        Require(CdCalibrationLibrary.AdviceAfter(entry) is { } advice && advice.Contains("contaste desde adentro"),
+            "an unusual geometry after round 1 suggests checking the count");
+        entry = Walk(library, entry, truth);
+        Require(entry.Status == CdCalibrationStatus.Done && entry.History.Count == 4, "the short disc calibrates in four discs");
+        double twist = TwistSpreadDegrees(entry.DiscParameters, truth);
+        Require(twist < 1.5, $"the short disc is not twisted ({twist:F2} deg)");
+    }
+
+    /// <summary>A wrong number is taken back and typed again for the same disc; the result is as if it never happened.</summary>
+    private static void CorrectionsWithoutBurning(string folder)
+    {
+        CdDiscParameters truth = new(25.0731, 57.9468, 359849);
+        CdCalibrationLibrary library = new(Path.Combine(folder, "corrections.json"));
+        CdCalibrationEntry entry = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "CORR-0001"));
+        Require(entry.Start == new CdCalibrationStart(1, 24.9, 57.8) && !library.CanRestart(entry), "a new batch records its start");
+        for (int round = 1; round <= 2; round++)
+            entry = library.ApplyRound(entry, Read(entry, truth).Inner, Read(entry, truth).Outer);
+        CdCalibrationEntry beforeRound3 = entry;
+        (CdRulerChoice inner3, CdRulerChoice outer3) = Read(entry, truth);
+        CdCalibrationEntry right = library.ApplyRound(beforeRound3, inner3, outer3);
+
+        // Two rings off on each zone, kept away from the edges of the round so the reading is accepted.
+        CdCalibrationEntry wrong = library.ApplyRound(beforeRound3,
+            new CdRulerChoice(inner3.Ring + 2 <= 14 ? inner3.Ring + 2 : inner3.Ring - 2, inner3.Sector),
+            new CdRulerChoice(outer3.Ring - 2 >= 3 ? outer3.Ring - 2 : outer3.Ring + 2, outer3.Sector));
+        Require(wrong.Round == 4 && wrong.History.Count == 3 && wrong.History[^1].Round == 3, "the wrong reading is kept with its round");
+        CdCalibrationEntry undone = library.UndoLastReading(wrong);
+        Require(undone.Round == 3 && undone.InnerRadiusMm == beforeRound3.InnerRadiusMm
+            && undone.OuterRadiusMm == beforeRound3.OuterRadiusMm && undone.History.Count == 2,
+            "undoing returns to the exact geometry of the round 3 disc");
+        CdCalibrationEntry corrected = library.ApplyRound(undone, inner3, outer3);
+        Require(corrected.InnerRadiusMm == right.InnerRadiusMm && corrected.OuterRadiusMm == right.OuterRadiusMm,
+            "the corrected numbers give the same result as typing them right the first time");
+
+        CdCalibrationEntry reloaded = new CdCalibrationLibrary(Path.Combine(folder, "corrections.json"))
+            .Find(new(TdkLeadIn, "79m59s74f", 359849, false, "CORR-0001"))!;
+        Require(reloaded.History.Count == 3 && reloaded.History[^1] == corrected.History[^1] && reloaded.Start == entry.Start,
+            "readings and start survive a restart of the program");
+        Require(reloaded.History[0].Describe().StartsWith("Ronda 1: anillo", StringComparison.Ordinal)
+            && reloaded.History[2].Describe().Contains("sector"), "readings are described as typed");
+
+        CdCalibrationEntry repeated = library.RepeatPreviousRound(corrected);
+        Require(repeated.Round == 3 && repeated.NeedsNewDisc && repeated.InnerRadiusMm == corrected.InnerRadiusMm,
+            "burning the previous round again keeps the latest geometry and waits for a new disc");
+        Require(!library.MarkNewDiscReady(repeated).NeedsNewDisc, "a new disc clears the wait");
+
+        bool outOfRange = false;
+        try { library.ApplyRound(library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "RANGE-0001")), new(40), new(10)); }
+        catch (FormatException exception) { outOfRange = exception.Message.Contains("van de 1 a 32"); }
+        Require(outOfRange, "a ring past the last one is refused in Spanish");
+        CdCalibrationEntry first = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "EDGE-0001"));
+        CdCalibrationEntry edge = library.ApplyRound(first, new(16), new(32));
+        Require(edge.Round == 2 && CdCalibrationLibrary.AdviceAfter(edge) is { } edgeAdvice && edgeAdvice.Contains("punta"),
+            "an edge ring in round 1 is kept, with the advice to burn round 1 again");
+        bool refused = false;
+        try { library.ApplyRound(edge, new(24), new(48)); }
+        catch (InvalidOperationException exception) { refused = exception.Message.Contains("Corregir el número anterior"); }
+        Require(refused, "an edge ring in round 2 points at correcting the previous numbers first");
+    }
+
+    /// <summary>
+    /// A calibration saved before readings were kept, stuck at round 4 after the round 3 numbers were applied twice:
+    /// typing the same numbers again from round 1 rebuilds the exact geometry of every disc.
+    /// </summary>
+    private static void LegacyCalibrationRestart(string folder)
+    {
+        CdDiscParameters truth = new(24.62, 56.90, 359849);
+        string path = Path.Combine(folder, "legacy.json");
+        CdMediaIdentity identity = new(TdkLeadIn, "79m59s74f", 359849, false, "LEGACY-01");
+        CdCalibrationLibrary fresh = new(Path.Combine(folder, "legacy-reference.json"));
+        CdCalibrationEntry reference = fresh.FindOrStart(identity);
+        List<(CdRulerChoice Inner, CdRulerChoice Outer)> readings = [];
+        for (int round = 1; round <= 3; round++)
+        {
+            (CdRulerChoice inner, CdRulerChoice outer) = Read(reference, truth);
+            readings.Add((inner, outer));
+            reference = fresh.ApplyRound(reference, inner, outer);
+        }
+        // Round 3 applied a second time on top of its own result: the old "repeat" trap.
+        CdRulerRecord drifted = new CdRulerPlan(reference.RulerRecord with { Round = 3 }).Solve(readings[2].Inner, readings[2].Outer);
+        string legacyJson = $$"""
+            [
+              {
+                "Key": "{{identity.Key}}",
+                "LeadInTime": "{{TdkLeadIn}}",
+                "LeadOutTime": "79m59s74f",
+                "Sectors": 359849,
+                "IsRewritable": false,
+                "Status": 0,
+                "Round": 4,
+                "InnerRadiusMm": {{drifted.InnerRadiusMm.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}},
+                "OuterRadiusMm": {{drifted.OuterRadiusMm.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}},
+                "UpdatedAt": "2026-12-11T18:00:00-03:00",
+                "Note": "",
+                "RingCode": "LEGACY-01"
+              }
+            ]
+            """;
+        File.WriteAllText(path, legacyJson);
+        CdCalibrationLibrary library = new(path);
+        CdCalibrationEntry stuck = library.Find(identity) ?? throw new InvalidOperationException("legacy entry not loaded");
+        Require(stuck.History.Count == 0 && stuck.Start is null && !stuck.NeedsNewDisc && library.CanRestart(stuck),
+            "a calibration saved by the previous version loads without readings");
+        Require(CdCalibrationLibrary.CreateDisc(stuck.RulerRecord) is CdLinePlan, "its round 4 disc can now be drawn");
+        bool noUndo = false;
+        try { library.UndoLastReading(stuck); }
+        catch (InvalidOperationException exception) { noUndo = exception.Message.Contains("primera ronda"); }
+        Require(noUndo, "without readings, undo points at typing everything again");
+
+        CdCalibrationEntry restarted = library.RestartReadings(stuck);
+        Require(restarted is { Round: 1, InnerRadiusMm: 24.9, OuterRadiusMm: 57.8, Status: CdCalibrationStatus.InProgress }
+            && restarted.History.Count == 0, "typing everything again starts from the first disc");
+        foreach ((CdRulerChoice inner, CdRulerChoice outer) in readings)
+            restarted = library.ApplyRound(restarted, inner, outer);
+        Require(restarted.Round == 4 && restarted.InnerRadiusMm == reference.InnerRadiusMm
+            && restarted.OuterRadiusMm == reference.OuterRadiusMm, "the same numbers rebuild the round 4 geometry exactly");
+        restarted = Walk(library, restarted, truth);
+        double twist = TwistSpreadDegrees(restarted.DiscParameters, truth);
+        Require(restarted.Status == CdCalibrationStatus.Done && twist < 1.5, $"the recovered batch calibrates ({twist:F2} deg)");
+    }
+
+    /// <summary>The wizard buttons: correct the last numbers, type everything again, burn the previous round again.</summary>
+    private static void WizardCorrections(string folder)
+    {
+        CdDiscParameters truth = new(25.0731, 57.9468, 359849);
+        CdAtipInfo atip = new(TdkLeadIn, "79m59s74f", 359849, false);
+        FakeBurner burner = new(atip);
+        WizardViewModel wizard = new(new FakeProbe(atip), burner, new CdCalibrationLibrary(Path.Combine(folder, "buttons.json")),
+            (_, _) => true);
+        wizard.DetectDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+        wizard.RingCode = "BUTTONS-01";
+        wizard.ConfirmRingCodeCommand.Execute(null);
+        Require(!wizard.UndoReadingCommand.CanExecute(null) && !wizard.RestartReadingsCommand.CanExecute(null)
+            && !wizard.RepeatRoundCommand.CanExecute(null), "a fresh batch has nothing to correct or repeat");
+
+        (CdRulerChoice inner, CdRulerChoice outer) = Read(wizard.Calibration!, truth);
+        wizard.RingA = (inner.Ring + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        wizard.RingB = outer.Ring.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        wizard.ApplyCalibrationCommand.Execute(null);
+        Require(wizard.Calibration is { Round: 2 } && wizard.HasReadings && wizard.ReadingsText.Contains("Ronda 1"),
+            "the typed numbers are listed: " + wizard.StatusText);
+        Require(wizard.UndoReadingCommand.CanExecute(null) && wizard.RepeatRoundCommand.CanExecute(null), "round 2 can go back");
+
+        wizard.UndoReadingCommand.Execute(null);
+        Require(wizard.Calibration is { Round: 1, InnerRadiusMm: 24.9, OuterRadiusMm: 57.8 } && !wizard.HasReadings,
+            "correcting goes back to the round 1 disc: " + wizard.StatusText);
+        Require(wizard.RingA == (inner.Ring + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "the numbers to correct are filled in");
+        wizard.RingA = inner.Ring.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        wizard.ApplyCalibrationCommand.Execute(null);
+        Require(wizard.Calibration is { Round: 2 }, "the corrected round 1 is applied: " + wizard.StatusText);
+
+        wizard.RepeatRoundCommand.Execute(null);
+        Require(wizard.Calibration is { Round: 1, NeedsNewDisc: true } && wizard.CalibrationText.Contains("NUEVO"),
+            "burning the previous round again asks for a new disc: " + wizard.CalibrationText);
+        wizard.BurnCalibrationDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+        Require(wizard.Calibration is { Round: 1, NeedsNewDisc: false }, "the new disc was burned: " + wizard.StatusText);
+
+        wizard.RestartReadingsCommand.Execute(null);
+        Require(wizard.Calibration is { Round: 1, InnerRadiusMm: 24.9, OuterRadiusMm: 57.8 } && !wizard.HasReadings,
+            "typing everything again goes back to the first disc: " + wizard.StatusText);
+    }
+
+    private static CdCalibrationEntry Walk(CdCalibrationLibrary library, CdCalibrationEntry entry, CdDiscParameters truth)
+    {
+        while (entry.Status == CdCalibrationStatus.InProgress)
+        {
+            (CdRulerChoice inner, CdRulerChoice outer) = Read(entry, truth);
+            entry = library.ApplyRound(entry, inner, outer);
+        }
+        return entry;
+    }
+
+    /// <summary>What a careful reader sees on the disc of the entry's current round.</summary>
+    private static (CdRulerChoice Inner, CdRulerChoice Outer) Read(CdCalibrationEntry entry, CdDiscParameters truth)
+    {
+        if (entry.Round == CdLinePlan.LineRound)
+        {
+            CdLinePlan lines = new(entry.RulerRecord);
+            return (new(Straightest(lines, truth, lines.InnerBand)), new(Straightest(lines, truth, lines.OuterBand)));
+        }
+        CdRulerPlan plan = new(entry.RulerRecord);
+        CdRulerCell inner = Crispest(plan, truth, plan.Spec.InnerZone.Id), outer = Crispest(plan, truth, plan.Spec.OuterZone.Id);
+        return (new(inner.Ring, inner.Sector), new(outer.Ring, outer.Sector));
     }
 
     private static void WizardFlow(string folder)
@@ -100,8 +302,8 @@ internal static class WizardFlowTests
             {
                 Require(wizard.IsLineRound && wizard.InnerChoiceLabel.Contains("línea"), "round 4 asks for lines");
                 CdLinePlan lines = new(wizard.Calibration!.RulerRecord);
-                wizard.RingA = Straightest(lines, truth, CdLinePlan.InnerSet).ToString();
-                wizard.RingB = Straightest(lines, truth, CdLinePlan.OuterSet).ToString();
+                wizard.RingA = Straightest(lines, truth, lines.InnerBand).ToString();
+                wizard.RingB = Straightest(lines, truth, lines.OuterBand).ToString();
             }
             else
             {

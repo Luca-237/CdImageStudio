@@ -74,7 +74,7 @@ public sealed partial class WizardViewModel : ObservableObject
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(NextCommand), nameof(BackCommand), nameof(DetectDiscCommand),
         nameof(BurnCalibrationDiscCommand), nameof(ApplyCalibrationCommand), nameof(RepeatRoundCommand), nameof(BurnCommand),
-        nameof(ConfirmRingCodeCommand))]
+        nameof(ConfirmRingCodeCommand), nameof(UndoReadingCommand), nameof(RestartReadingsCommand))]
     private bool _isBusy;
 
     [ObservableProperty] private string _statusText = "Poné un CD-R virgen en la grabadora y tocá «Detectar disco».";
@@ -91,9 +91,11 @@ public sealed partial class WizardViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(NeedsCalibration), nameof(IsCalibrated), nameof(IsSectorRound),
-        nameof(IsLineRound), nameof(InnerChoiceLabel), nameof(OuterChoiceLabel))]
+        nameof(IsLineRound), nameof(InnerChoiceLabel), nameof(OuterChoiceLabel), nameof(HasReadings),
+        nameof(ReadingsText), nameof(CanCorrectFinalReading))]
     [NotifyCanExecuteChangedFor(nameof(NextCommand), nameof(BurnCalibrationDiscCommand),
-        nameof(ApplyCalibrationCommand), nameof(RepeatRoundCommand))]
+        nameof(ApplyCalibrationCommand), nameof(RepeatRoundCommand), nameof(UndoReadingCommand),
+        nameof(RestartReadingsCommand))]
     private CdCalibrationEntry? _calibration;
 
     public bool NeedsCalibration => Calibration is { Status: CdCalibrationStatus.InProgress };
@@ -102,6 +104,16 @@ public sealed partial class WizardViewModel : ObservableObject
     public bool IsLineRound => Calibration?.Round == CdLinePlan.LineRound;
     public string InnerChoiceLabel => IsLineRound ? "Zona de adentro: línea" : "Zona de adentro: anillo";
     public string OuterChoiceLabel => IsLineRound ? "Zona de afuera: línea" : "Zona de afuera: anillo";
+
+    /// <summary>Numbers already typed for this batch, one line per disc, oldest first.</summary>
+    public bool HasReadings => Calibration is { History.Count: > 0 };
+
+    public string ReadingsText => Calibration is { } entry
+        ? string.Join(Environment.NewLine, entry.History.Select(reading => reading.Describe()))
+        : string.Empty;
+
+    /// <summary>A finished calibration whose last reading (the round 4 lines) can still be typed again.</summary>
+    public bool CanCorrectFinalReading => IsCalibrated && HasReadings;
 
     /// <summary>Code printed in the clear hub of the disc; with the ATIP it identifies the batch.</summary>
     [ObservableProperty]
@@ -263,6 +275,9 @@ public sealed partial class WizardViewModel : ObservableObject
             + (identity.KnownFactory is { } factory ? $" · {factory}" : string.Empty);
         StatusText = !_blank ? "Atención: el disco no está virgen. Para grabar hace falta un CD-R nuevo."
             : IsCalibrated ? "Lote calibrado. Podés seguir."
+            : _library.CanRestart(Calibration)
+                ? $"Calibración en curso: va la ronda {Calibration.Round} de {Calibration.TotalRounds}. Si ya tenés ese disco "
+                  + "grabado, escribí sus números; si no, grabalo."
             : Calibration.Round > 1 ? $"Lote nuevo: se calibra en {Calibration.TotalRounds - Calibration.Round + 1} discos. Seguí las instrucciones."
             : "Lote nuevo: se calibra en 4 discos de prueba. Seguí las instrucciones.";
     }
@@ -277,14 +292,14 @@ public sealed partial class WizardViewModel : ObservableObject
             $"Se va a grabar el disco de prueba de la ronda {entry.Round} en el CD-R que está en la grabadora. "
             + $"Ese disco queda solo para calibrar. Verificá que el código del anillo central sea «{entry.RingCode}». ¿Continuar?"))
             return;
-        await RunBurnAsync($"Disco de calibración, ronda {entry.Round}", async token =>
+        bool burned = await RunBurnAsync($"Disco de calibración, ronda {entry.Round}", async token =>
         {
             OpticalMediaCapacity capacity = await _burner.GetMediaCapacityAsync(_device!.Id, OpticalBurnMediaKind.CdAudio, token);
             RequireSameBatch(capacity);
             CdRulerRecord record = entry.RulerRecord;
             record = record with { UsableSectors = StreamBurnCapacity.Resolve(record.UsableSectors ?? record.Sectors,
                 capacity.WritableSectors, OpticalBurnMediaKind.CdAudio) };
-            ICdCalibrationDisc plan = CdCalibrationDiscs.Create(record);
+            ICdCalibrationDisc plan = CdCalibrationLibrary.CreateDisc(record);
             return new OpticalBurnRequest(_device.Id, OpticalBurnMediaKind.CdAudio, plan.Nominal.TotalBytes,
                 (output, cancel) => CdTrackGenerator.GenerateRulerToStream(plan, output, interleave: true,
                     cancellationToken: cancel, audioByteOrder: CdAudioByteOrder.LittleEndian),
@@ -294,6 +309,12 @@ public sealed partial class WizardViewModel : ObservableObject
                 EjectOnSuccess = true,
             };
         });
+        if (burned && Calibration is { } current && current.Key == entry.Key)
+        {
+            Calibration = _library.MarkNewDiscReady(current);
+            StatusText = $"Disco de la ronda {entry.Round} grabado. La bandeja se abre sola: sacalo, miralo con buena luz "
+                + "y escribí lo que ves.";
+        }
         if (Calibration is not null) UpdateCalibrationTexts();
     }
 
@@ -307,12 +328,21 @@ public sealed partial class WizardViewModel : ObservableObject
             string what = IsLineRound ? "línea" : "anillo";
             CdRulerChoice inner = new(ParseRing(RingA, what, "zona de adentro"), IsSectorRound ? ParseSector(SectorA) : 1);
             CdRulerChoice outer = new(ParseRing(RingB, what, "zona de afuera"), IsSectorRound ? ParseSector(SectorB) : 1);
-            Calibration = _library.ApplyRound(Calibration!, inner, outer);
+            CdCalibrationEntry entry = Calibration!;
+            if (entry.NeedsNewDisc && !_confirm("¿Son números del disco nuevo?",
+                $"Elegiste grabar otra vez la ronda {entry.Round}: los números tienen que salir del disco NUEVO de esa ronda. "
+                + "Los del disco viejo ya no sirven, porque se dibujó con otros datos.\n\n"
+                + "Si todavía no lo grabaste, cancelá y tocá «Grabar disco de prueba». Si solo querías corregir un número que "
+                + "escribiste mal, cancelá y tocá «Corregir el número anterior».\n\n¿Los números son del disco nuevo?"))
+                return;
+            Calibration = _library.ApplyRound(entry, inner, outer);
             RingA = RingB = string.Empty;
             SectorA = SectorB = "1";
             StatusText = IsCalibrated
                 ? "¡Lote calibrado! Ya podés grabar tus CDs con este lote."
-                : $"Listo. Poné otro CD-R del mismo lote y grabá el disco de la ronda {Calibration.Round}.";
+                : CdCalibrationLibrary.AdviceAfter(Calibration)
+                  ?? $"Listo. Ahora va la ronda {Calibration.Round}: si ya tenés ese disco grabado, escribí sus números; "
+                     + "si no, poné otro CD-R del mismo lote y grabalo.";
         }
         catch (Exception exception) when (exception is FormatException or InvalidOperationException or ArgumentException)
         {
@@ -322,12 +352,79 @@ public sealed partial class WizardViewModel : ObservableObject
 
     private bool CanApplyCalibration() => !IsBusy && Calibration is not null;
 
-    [RelayCommand(CanExecute = nameof(CanApplyCalibration))]
+    [RelayCommand(CanExecute = nameof(CanRepeatRound))]
     private void RepeatRound()
     {
-        Calibration = _library.RepeatPreviousRound(Calibration!);
-        StatusText = $"Volvemos a la ronda {Calibration.Round}: grabá ese disco de nuevo en un CD-R del mismo lote.";
+        CdCalibrationEntry entry = Calibration!;
+        int previous = Math.Max(1, entry.Round - 1);
+        if (!_confirm("Grabar otra vez la ronda anterior",
+            $"Se vuelve a la ronda {previous} para grabar un disco NUEVO de esa ronda, centrado en lo que se midió hasta ahora. "
+            + $"El disco de la ronda {previous} que ya tenés deja de servir para esta calibración.\n\n"
+            + "Si en realidad escribiste mal un número, no hace falta gastar un disco: cancelá y tocá «Corregir el número "
+            + "anterior».\n\n¿Grabar un disco nuevo de la ronda anterior?"))
+            return;
+        Calibration = _library.RepeatPreviousRound(entry);
+        StatusText = $"Volvemos a la ronda {Calibration.Round}: grabá un disco NUEVO de esa ronda en un CD-R del mismo lote "
+            + "y escribí lo que ves en ese disco.";
     }
+
+    /// <summary>Round 1 has no previous round: burning it again would draw the same disc.</summary>
+    private bool CanRepeatRound() => !IsBusy && Calibration is { Status: CdCalibrationStatus.InProgress, Round: > 1 };
+
+    /// <summary>Takes back the last numbers typed and returns to the disc they came from. Burns nothing.</summary>
+    [RelayCommand(CanExecute = nameof(CanUndoReading))]
+    private void UndoReading()
+    {
+        CdCalibrationEntry entry = Calibration!;
+        CdCalibrationReading last = entry.History[^1];
+        string later = entry.Status == CdCalibrationStatus.Done
+            ? string.Empty
+            : " Si después de escribirlos grabaste otro disco de prueba, ese disco deja de servir: se dibujó a partir de "
+              + "los números que vas a cambiar.";
+        if (!_confirm("Corregir el número anterior",
+            $"Se borran los números de la ronda {last.Round} ({last.Describe()}) y volvés a esa ronda para escribirlos de nuevo "
+            + $"mirando el mismo disco. No se graba nada.{later}\n\n¿Continuar?"))
+            return;
+        try
+        {
+            Calibration = _library.UndoLastReading(entry);
+            RingA = Number(last.InnerRing);
+            RingB = Number(last.OuterRing);
+            SectorA = last.InnerSector.ToString(CultureInfo.InvariantCulture);
+            SectorB = last.OuterSector.ToString(CultureInfo.InvariantCulture);
+            StatusText = $"Ronda {last.Round} otra vez, con el mismo disco: corregí los números y tocá «Calcular».";
+        }
+        catch (InvalidOperationException exception)
+        {
+            StatusText = exception.Message;
+        }
+    }
+
+    private bool CanUndoReading() => !IsBusy && Calibration is { History.Count: > 0 };
+
+    /// <summary>Goes back to the first disc so the numbers of the discs already burned are typed again. Burns nothing.</summary>
+    [RelayCommand(CanExecute = nameof(CanRestartReadings))]
+    private void RestartReadings()
+    {
+        CdCalibrationEntry entry = Calibration!;
+        CdCalibrationStart start = _library.StartOf(entry);
+        if (!_confirm("Volver a escribir todo desde la primera ronda",
+            $"La calibración de este lote vuelve a la ronda {start.Round}, sin grabar nada. Después escribí, en orden, los números "
+            + "de los discos de prueba que ya grabaste.\n\n"
+            + "Importante: cada disco se dibujó a partir de los números del anterior, así que tenés que poner los mismos números "
+            + "que pusiste la primera vez (o los que se vean mirando de nuevo cada disco). Si cambiás uno, los discos que vienen "
+            + "después dejan de servir y hay que grabarlos otra vez.\n\n¿Continuar?"))
+            return;
+        Calibration = _library.RestartReadings(entry);
+        RingA = RingB = string.Empty;
+        SectorA = SectorB = "1";
+        StatusText = $"Volvimos a la ronda {Calibration.Round}. Tomá el disco de prueba de esa ronda, escribí lo que ves y tocá "
+            + "«Calcular»; seguí igual con los siguientes.";
+    }
+
+    private bool CanRestartReadings() => !IsBusy && Calibration is { } entry && _library.CanRestart(entry);
+
+    private static string Number(double value) => value.ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',');
 
     private void UpdateCalibrationTexts()
     {
@@ -341,7 +438,8 @@ public sealed partial class WizardViewModel : ObservableObject
             $"radio interior {entry.InnerRadiusMm:F6} mm, exterior {entry.OuterRadiusMm:F6} mm");
         CalibrationText = entry.Status == CdCalibrationStatus.Done
             ? $"Calibrado ({radii})."
-            : $"Calibración en curso: falta el disco de la ronda {entry.Round} de {entry.TotalRounds}. "
+            : $"Calibración en curso: va la ronda {entry.Round} de {entry.TotalRounds}. "
+              + (entry.NeedsNewDisc ? "Hay que grabar un disco NUEVO de esta ronda. " : string.Empty)
               + (entry.Note.Length > 0 ? entry.Note + "." : string.Empty);
         if (entry.Round == CdLinePlan.LineRound)
         {
@@ -351,7 +449,8 @@ public sealed partial class WizardViewModel : ObservableObject
                 + "Para elegir, apoyá una regla sobre la línea: el borde de la regla tiene que pasar por el medio del agujero. "
                 + "Para contar: la línea 1 tiene un bloque grueso en las dos puntas y la línea 2 solo en la punta de afuera; "
                 + "seguí contando en ese sentido (cada quinta línea es más gruesa: 5, 10, 15…). Entre la 61 y la 1 queda un hueco "
-                + "sin líneas. Si dudás entre dos, poné el medio (por ejemplo 30,5).";
+                + "sin líneas. Si dudás entre dos, poné el medio (por ejemplo 30,5). Si ninguna sale recta, o la recta es una de "
+                + "las dos primeras o las dos últimas, revisá primero los números de la ronda 3 con «Corregir el número anterior».";
             return;
         }
         CdRulerRoundSpec spec = CdRulerRoundSpec.ForRound(entry.Round);
@@ -516,7 +615,8 @@ public sealed partial class WizardViewModel : ObservableObject
         return speeds.Count == 0 ? null : speeds.MinBy(speed => speed.SectorsPerSecond);
     }
 
-    private async Task RunBurnAsync(string what, Func<CancellationToken, Task<OpticalBurnRequest>> prepare)
+    /// <summary>Burns what <paramref name="prepare"/> builds; true when the disc was written.</summary>
+    private async Task<bool> RunBurnAsync(string what, Func<CancellationToken, Task<OpticalBurnRequest>> prepare)
     {
         IsBusy = IsBurning = true;
         Progress = 0;
@@ -536,16 +636,19 @@ public sealed partial class WizardViewModel : ObservableObject
             Progress = 1;
             ProgressText = $"Terminado en {result.Elapsed:mm\\:ss}.";
             StatusText = $"{what}: grabado. La bandeja se abre sola.";
+            return true;
         }
         catch (OperationCanceledException)
         {
             ProgressText = "Cancelado.";
             StatusText = $"{what}: cancelado. Si ya había empezado a escribir, ese disco puede quedar inservible.";
+            return false;
         }
         catch (Exception exception)
         {
             ProgressText = "Error.";
             StatusText = $"{what}: no se pudo grabar. {exception.Message}";
+            return false;
         }
         finally
         {
@@ -601,13 +704,25 @@ public sealed partial class WizardViewModel : ObservableObject
     {
         if (!CanExportCalibration) return;
         CdCalibrationEntry entry = Calibration!;
-        ICdCalibrationDisc plan = CdCalibrationDiscs.Create(entry.RulerRecord);
+        ICdCalibrationDisc plan;
+        try
+        {
+            plan = CdCalibrationLibrary.CreateDisc(entry.RulerRecord);
+        }
+        catch (InvalidOperationException exception)
+        {
+            StatusText = exception.Message;
+            return;
+        }
         string output = Path.Combine(folder, $"calibracion-ronda{entry.Round}.wav");
-        await RunExportAsync($"Disco de calibración, ronda {entry.Round}", WizardExportKind.Calibration, output,
+        bool exported = await RunExportAsync($"Disco de calibración, ronda {entry.Round}", WizardExportKind.Calibration, output,
             (progress, token) => CdTrackGenerator.GenerateRuler(plan, output, interleave: true, progress, token));
+        if (exported && Calibration is { } current && current.Key == entry.Key)
+            Calibration = _library.MarkNewDiscReady(current);
     }
 
-    private async Task RunExportAsync(string what, WizardExportKind kind, string output,
+    /// <summary>Writes an export with its guide; true when the file is complete.</summary>
+    private async Task<bool> RunExportAsync(string what, WizardExportKind kind, string output,
         Action<Action<CdProgress>, CancellationToken> generate)
     {
         IsBusy = IsBurning = true;
@@ -628,16 +743,19 @@ public sealed partial class WizardViewModel : ObservableObject
             Progress = 1;
             ProgressText = "Archivo listo.";
             StatusText = $"{what}: exportado en {Path.GetDirectoryName(output)}. Seguí la guía {WizardBurnGuide.FileName} de esa carpeta.";
+            return true;
         }
         catch (OperationCanceledException)
         {
             ProgressText = "Cancelado.";
             StatusText = $"{what}: exportación cancelada. Borrá el archivo a medio hacer de esa carpeta.";
+            return false;
         }
         catch (Exception exception)
         {
             ProgressText = "Error.";
             StatusText = $"{what}: no se pudo exportar. {exception.Message}";
+            return false;
         }
         finally
         {

@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DiscImageStudio.Burning;
 using DiscImageStudio.Cd;
 
@@ -48,6 +50,42 @@ public enum CdCalibrationStatus
     Done,
 }
 
+/// <summary>Where a batch calibration started: the round and geometry of its first test disc.</summary>
+public sealed record CdCalibrationStart(int Round, double InnerRadiusMm, double OuterRadiusMm);
+
+/// <summary>
+/// One test disc that was read: the round and geometry it was drawn with (enough to rebuild it exactly) and
+/// what the user saw on each zone. Keeping it lets a mistyped number be corrected later against the very
+/// disc it came from, without burning another one.
+/// </summary>
+public sealed record CdCalibrationReading(
+    int Round,
+    double InnerRadiusMm,
+    double OuterRadiusMm,
+    double InnerRing,
+    int InnerSector,
+    double OuterRing,
+    int OuterSector,
+    DateTimeOffset At)
+{
+    [JsonIgnore] public CdRulerChoice Inner => new(InnerRing, InnerSector);
+
+    [JsonIgnore] public CdRulerChoice Outer => new(OuterRing, OuterSector);
+
+    /// <summary>"Ronda 2: anillo 25 (adentro), anillo 22 (afuera)", as the user typed it.</summary>
+    public string Describe()
+    {
+        if (Round == CdLinePlan.LineRound)
+            return $"Ronda {Round}: línea {Number(InnerRing)} (adentro), línea {Number(OuterRing)} (afuera)";
+        bool sectors = CdRulerRoundSpec.ForRound(Round).SectorsPerRing > 1;
+        return sectors
+            ? $"Ronda {Round}: anillo {Number(InnerRing)} sector {InnerSector} (adentro), anillo {Number(OuterRing)} sector {OuterSector} (afuera)"
+            : $"Ronda {Round}: anillo {Number(InnerRing)} (adentro), anillo {Number(OuterRing)} (afuera)";
+    }
+
+    private static string Number(double value) => value.ToString("0.#", CultureInfo.InvariantCulture).Replace('.', ',');
+}
+
 public sealed record CdCalibrationEntry(
     string Key,
     string LeadInTime,
@@ -60,7 +98,10 @@ public sealed record CdCalibrationEntry(
     double OuterRadiusMm,
     DateTimeOffset UpdatedAt,
     string Note = "",
-    string RingCode = "")
+    string RingCode = "",
+    CdCalibrationStart? Start = null,
+    IReadOnlyList<CdCalibrationReading>? Readings = null,
+    bool NeedsNewDisc = false)
 {
     public string AtipKey => $"{(IsRewritable ? "CD-RW" : "CD-R")} {LeadInTime} {LeadOutTime}";
 
@@ -70,6 +111,9 @@ public sealed record CdCalibrationEntry(
 
     public CdDiscParameters DiscParameters => new(InnerRadiusMm, OuterRadiusMm, Sectors,
         ImageOuterRadiusMm: CdDiscParameters.StandardImageOuterRadiusMm, UsableSectors: Math.Max(1, Sectors - 2));
+
+    /// <summary>Discs read so far, oldest first. Empty for calibrations saved before readings were kept.</summary>
+    [JsonIgnore] public IReadOnlyList<CdCalibrationReading> History => Readings ?? [];
 }
 
 /// <summary>A measured geometry that lets a known factory skip the first ruler rounds.</summary>
@@ -79,10 +123,22 @@ public sealed record CdKnownStart(string LeadInTime, string Factory, int Round, 
 /// Calibrations per disc batch (ATIP + ring code), stored in the user's profile. A new ring code
 /// starts at round 3 from a calibrated batch with the same ATIP, or from a measured preset of the
 /// factory; otherwise at round 1. Round 4 (straight lines) finishes every calibration.
+/// Every reading is kept with the geometry of the disc it came from, so a wrong number can be corrected
+/// (<see cref="UndoLastReading"/>) or all readings typed again from the first disc
+/// (<see cref="RestartReadings"/>) without burning new discs.
 /// </summary>
 public sealed class CdCalibrationLibrary
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
+    /// <summary>Geometry of the first ruler disc of an unknown batch.</summary>
+    public const double DefaultInnerRadiusMm = 24.9, DefaultOuterRadiusMm = 57.8;
+
+    /// <summary>
+    /// Where the track of the 80 min CD-Rs measured by the project ends (built-in presets, 57.93 to 58.28 mm)
+    /// and starts (24.84 to 25.28 mm), with some room. A reading outside is possible but worth a second look.
+    /// </summary>
+    private const double UsualInnerMin = 24.5, UsualInnerMax = 25.6, UsualOuterMin = 57.5, UsualOuterMax = 58.7;
 
     /// <summary>
     /// From the built-in measured presets whose ATIP lead-in is recorded (verbatim-cd-r-cmc-97-26-66
@@ -121,59 +177,162 @@ public sealed class CdCalibrationLibrary
         if (!identity.HasRingCode)
             throw new ArgumentException("Falta el código del anillo central del disco.", nameof(identity));
         if (Find(identity) is { } existing) return existing;
-        CdCalibrationEntry? sibling = _entries.Values
-            .Where(entry => entry.Status == CdCalibrationStatus.Done && entry.AtipKey == identity.AtipKey
-                && entry.Sectors == identity.Sectors)
-            .MaxBy(entry => entry.UpdatedAt);
-        CdKnownStart? known = KnownStarts.FirstOrDefault(start => start.LeadInTime == identity.LeadInTime);
-        (int round, double inner, double outer, string note) = sibling is not null
-            ? (3, sibling.InnerRadiusMm, sibling.OuterRadiusMm, $"Punto de partida: el lote ya calibrado «{sibling.RingCode}» (mismo código de fábrica)")
-            : known is not null
-                ? (known.Round, known.InnerRadiusMm, known.OuterRadiusMm, $"Punto de partida: preset medido de {known.Factory}")
-                : (1, 24.9, 57.8, string.Empty);
+        (CdCalibrationStart start, string note) = StartFor(identity.AtipKey, identity.LeadInTime, identity.Sectors, except: null);
         return new CdCalibrationEntry(identity.Key, identity.LeadInTime, identity.LeadOutTime, identity.Sectors,
-            identity.IsRewritable, CdCalibrationStatus.InProgress, round, inner, outer, DateTimeOffset.Now, note,
-            identity.RingCode);
+            identity.IsRewritable, CdCalibrationStatus.InProgress, start.Round, start.InnerRadiusMm, start.OuterRadiusMm,
+            DateTimeOffset.Now, note, identity.RingCode, start);
+    }
+
+    /// <summary>
+    /// Where the entry started. Saved since readings are kept; for older entries it is rebuilt the way
+    /// <see cref="FindOrStart"/> chose it (an empty note means the default round 1).
+    /// </summary>
+    public CdCalibrationStart StartOf(CdCalibrationEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Start is { } start) return start;
+        if (entry.Note.Length == 0) return new(1, DefaultInnerRadiusMm, DefaultOuterRadiusMm);
+        return StartFor(entry.AtipKey, entry.LeadInTime, entry.Sectors, except: entry.Key).Start;
+    }
+
+    private (CdCalibrationStart Start, string Note) StartFor(string atipKey, string leadInTime, long sectors, string? except)
+    {
+        CdCalibrationEntry? sibling = _entries.Values
+            .Where(entry => entry.Key != except && entry.Status == CdCalibrationStatus.Done && entry.AtipKey == atipKey
+                && entry.Sectors == sectors)
+            .MaxBy(entry => entry.UpdatedAt);
+        if (sibling is not null)
+            return (new(3, sibling.InnerRadiusMm, sibling.OuterRadiusMm),
+                $"Punto de partida: el lote ya calibrado «{sibling.RingCode}» (mismo código de fábrica)");
+        CdKnownStart? known = KnownStarts.FirstOrDefault(start => start.LeadInTime == leadInTime);
+        return known is not null
+            ? (new(known.Round, known.InnerRadiusMm, known.OuterRadiusMm), $"Punto de partida: preset medido de {known.Factory}")
+            : (new(1, DefaultInnerRadiusMm, DefaultOuterRadiusMm), string.Empty);
     }
 
     /// <summary>
     /// Applies the user's reading of a burned calibration disc: rings (and sectors) for rounds 1 to 3,
-    /// the straight line of each band for round 4, after which the batch is calibrated.
+    /// the straight line of each band for round 4, after which the batch is calibrated. The reading is
+    /// refused, and nothing saved, when it cannot lead to a disc that can be drawn.
     /// </summary>
     public CdCalibrationEntry ApplyRound(CdCalibrationEntry entry, CdRulerChoice inner, CdRulerChoice outer)
     {
+        ArgumentNullException.ThrowIfNull(entry);
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(outer);
         CdRulerRecord next;
         if (entry.Round == CdLinePlan.LineRound)
         {
+            RequireLine(inner.Ring, "de adentro");
+            RequireLine(outer.Ring, "de afuera");
             if (CdLinePlan.IsNearEdge(inner.Ring) || CdLinePlan.IsNearEdge(outer.Ring))
                 throw new InvalidOperationException(
-                    "La línea elegida está en una punta del rango: el disco puede estar más torcido de lo que cubre "
-                    + "esta ronda. Repetí la ronda 3 en vez de seguir.");
-            next = new CdLinePlan(entry.RulerRecord).Solve(inner.Ring, outer.Ring);
+                    $"La línea elegida está en una punta (1, 2, {CdLinePlan.LinesPerSet - 1} o {CdLinePlan.LinesPerSet}): el disco puede estar "
+                    + "más torcido de lo que mide esta ronda. Si escribiste mal algún número de la ronda 3, corregilo con "
+                    + "«Corregir el número anterior» (no gasta discos). Si estaba bien, tocá «Grabar otra vez la ronda anterior».");
+            CdLinePlan lines = CreateDisc(entry.RulerRecord) as CdLinePlan
+                ?? throw new InvalidOperationException("Round 4 must be the straight-line disc.");
+            next = Solve(() => lines.Solve(inner.Ring, outer.Ring));
         }
         else
         {
-            CdRulerPlan plan = new(entry.RulerRecord);
-            if (plan.IsNearEdge(plan.Spec.InnerZone.Id, inner) || plan.IsNearEdge(plan.Spec.OuterZone.Id, outer))
+            CdRulerPlan plan = CreateDisc(entry.RulerRecord) as CdRulerPlan
+                ?? throw new InvalidOperationException("Rounds 1 to 3 must be ruler discs.");
+            RequireCell(plan, inner, "de adentro");
+            RequireCell(plan, outer, "de afuera");
+            // Round 1 has no previous round to go back to: an edge reading is kept, and the advice is to burn
+            // round 1 again centred on it (see AdviceAfter).
+            if (entry.Round > 1
+                && (plan.IsNearEdge(plan.Spec.InnerZone.Id, inner) || plan.IsNearEdge(plan.Spec.OuterZone.Id, outer)))
                 throw new InvalidOperationException(
-                    "El anillo elegido está en el borde del rango de esta ronda: el valor real puede estar afuera. "
-                    + "Repetí la ronda anterior en vez de seguir.");
-            next = plan.Solve(inner, outer);
+                    "El anillo elegido está en el borde del rango de esta ronda (uno de los dos primeros o de los dos últimos): "
+                    + "el valor real puede estar afuera. Si escribiste mal algún número de la ronda anterior, corregilo con "
+                    + "«Corregir el número anterior» (no gasta discos). Si estaba bien, tocá «Grabar otra vez la ronda anterior».");
+            next = Solve(() => plan.Solve(inner, outer));
         }
         bool done = entry.Round >= CdLinePlan.LineRound;
+        if (!done) _ = CreateDisc(next);
+        CdCalibrationReading reading = new(entry.Round, entry.InnerRadiusMm, entry.OuterRadiusMm,
+            inner.Ring, inner.Sector, outer.Ring, outer.Sector, DateTimeOffset.Now);
         CdCalibrationEntry updated = entry with
         {
             Status = done ? CdCalibrationStatus.Done : CdCalibrationStatus.InProgress,
             Round = done ? CdLinePlan.LineRound : next.Round,
             InnerRadiusMm = next.InnerRadiusMm,
             OuterRadiusMm = next.OuterRadiusMm,
-            UpdatedAt = DateTimeOffset.Now,
+            UpdatedAt = reading.At,
+            Readings = [.. entry.History, reading],
+            NeedsNewDisc = false,
         };
         Save(updated);
         return updated;
     }
 
-    /// <summary>Goes back one round, e.g. when no ring looked crisp or no line looked straight.</summary>
+    /// <summary>
+    /// Takes back the last reading: the entry returns to the round and geometry of the disc it came from, so
+    /// the user types that disc's numbers again. Nothing is burned. A disc burned after that reading was drawn
+    /// from it and no longer applies.
+    /// </summary>
+    public CdCalibrationEntry UndoLastReading(CdCalibrationEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        IReadOnlyList<CdCalibrationReading> history = entry.History;
+        if (history.Count == 0)
+            throw new InvalidOperationException(
+                "No hay números guardados para corregir. Si los cargaste con una versión anterior del programa, "
+                + "usá «Volver a escribir todo desde la primera ronda».");
+        CdCalibrationReading last = history[^1];
+        CdCalibrationEntry updated = entry with
+        {
+            Status = CdCalibrationStatus.InProgress,
+            Round = last.Round,
+            InnerRadiusMm = last.InnerRadiusMm,
+            OuterRadiusMm = last.OuterRadiusMm,
+            UpdatedAt = DateTimeOffset.Now,
+            Readings = [.. history.Take(history.Count - 1)],
+            NeedsNewDisc = false,
+        };
+        Save(updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// Goes back to the first disc of the calibration without burning: the user types again, in order, the
+    /// numbers of the discs already burned. Each disc was drawn from the numbers of the one before, so they
+    /// only stay valid if the same numbers are typed.
+    /// </summary>
+    public CdCalibrationEntry RestartReadings(CdCalibrationEntry entry)
+    {
+        CdCalibrationStart start = StartOf(entry);
+        CdCalibrationEntry updated = entry with
+        {
+            Status = CdCalibrationStatus.InProgress,
+            Round = start.Round,
+            InnerRadiusMm = start.InnerRadiusMm,
+            OuterRadiusMm = start.OuterRadiusMm,
+            UpdatedAt = DateTimeOffset.Now,
+            Start = start,
+            Readings = [],
+            NeedsNewDisc = false,
+        };
+        Save(updated);
+        return updated;
+    }
+
+    /// <summary>True when there is something to go back to: readings, or a round past the start.</summary>
+    public bool CanRestart(CdCalibrationEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        CdCalibrationStart start = StartOf(entry);
+        return entry.History.Count > 0 || entry.Round != start.Round || entry.Status == CdCalibrationStatus.Done
+            || entry.InnerRadiusMm != start.InnerRadiusMm || entry.OuterRadiusMm != start.OuterRadiusMm;
+    }
+
+    /// <summary>
+    /// Goes back one round to burn a new disc of it, centred on the current geometry, e.g. when no ring looked
+    /// crisp or no line looked straight. The old disc of that round no longer applies: its numbers are not
+    /// taken until a new disc is burned or exported (<see cref="CdCalibrationEntry.NeedsNewDisc"/>).
+    /// </summary>
     public CdCalibrationEntry RepeatPreviousRound(CdCalibrationEntry entry)
     {
         CdCalibrationEntry updated = entry with
@@ -181,10 +340,98 @@ public sealed class CdCalibrationLibrary
             Status = CdCalibrationStatus.InProgress,
             Round = Math.Max(1, entry.Round - 1),
             UpdatedAt = DateTimeOffset.Now,
+            NeedsNewDisc = true,
         };
         Save(updated);
         return updated;
     }
+
+    /// <summary>The disc of the current round was burned or exported again.</summary>
+    public CdCalibrationEntry MarkNewDiscReady(CdCalibrationEntry entry)
+    {
+        if (!entry.NeedsNewDisc) return entry;
+        CdCalibrationEntry updated = entry with { NeedsNewDisc = false, UpdatedAt = DateTimeOffset.Now };
+        Save(updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// Advice after a reading that was accepted but deserves a second look: a round 1 answer at the edge of
+    /// its range, or a geometry unlike the 80 min CD-Rs measured so far. Null when all looks normal.
+    /// </summary>
+    public static string? AdviceAfter(CdCalibrationEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Status != CdCalibrationStatus.InProgress || entry.History.Count == 0) return null;
+        CdCalibrationReading last = entry.History[^1];
+        if (last.Round == 1)
+        {
+            CdRulerPlan plan = new(new CdRulerRecord(1, last.InnerRadiusMm, last.OuterRadiusMm, entry.Sectors,
+                Math.Max(1, entry.Sectors - 2)));
+            if (plan.IsNearEdge(plan.Spec.InnerZone.Id, last.Inner) || plan.IsNearEdge(plan.Spec.OuterZone.Id, last.Outer))
+                return "Ojo: el anillo que elegiste en la ronda 1 está en una punta, así que el valor real puede estar un poco más allá. "
+                    + "Conviene grabar la ronda 1 otra vez, centrada en este número: tocá «Grabar otra vez la ronda anterior». "
+                    + "Si en la ronda 2 encontrás un anillo nítido en el medio, también podés seguir.";
+        }
+        if (last.Round <= 2 && (entry.InnerRadiusMm is < UsualInnerMin or > UsualInnerMax
+            || entry.OuterRadiusMm is < UsualOuterMin or > UsualOuterMax))
+            return $"Ojo: con estos números la pista va de {Mm(entry.InnerRadiusMm)} a {Mm(entry.OuterRadiusMm)} mm del centro, "
+                + "y los CD-R de 80 min medidos hasta ahora van de unos 24,8–25,3 a 57,9–58,3 mm. Puede ser tu disco, "
+                + "pero revisá que contaste desde adentro (1 = el más cercano al agujero). Si te equivocaste, tocá "
+                + "«Corregir el número anterior» (no gasta discos).";
+        return null;
+    }
+
+    /// <summary>The test disc for a record, or a Spanish explanation of why it cannot be drawn.</summary>
+    public static ICdCalibrationDisc CreateDisc(CdRulerRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        try
+        {
+            return CdCalibrationDiscs.Create(record);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidOperationException(
+                $"Con estos números la pista del disco iría de {Mm(record.InnerRadiusMm)} a {Mm(record.OuterRadiusMm)} mm "
+                + $"del centro, y así no se puede armar el disco de la ronda {record.Round}. Revisá los números: se cuenta "
+                + "desde adentro (1 = el más cercano al agujero). Para cambiar un número ya cargado usá «Corregir el número "
+                + "anterior» o «Volver a escribir todo desde la primera ronda» (ninguno gasta discos).", exception);
+        }
+    }
+
+    private static CdRulerRecord Solve(Func<CdRulerRecord> solve)
+    {
+        try
+        {
+            return solve();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+        {
+            throw new InvalidOperationException(
+                "Esos números no corresponden a un disco posible. Revisá que sean de este disco y que contaste desde adentro "
+                + "(1 = el más cercano al agujero).", exception);
+        }
+    }
+
+    private static void RequireLine(double line, string zone)
+    {
+        if (!(line >= 1 && line <= CdLinePlan.LinesPerSet))
+            throw new FormatException($"En la zona {zone} las líneas van de 1 a {CdLinePlan.LinesPerSet}.");
+    }
+
+    private static void RequireCell(CdRulerPlan plan, CdRulerChoice choice, string zone)
+    {
+        int rings = plan.Spec.RingsPerZone, sectors = plan.Spec.SectorsPerRing;
+        if (!(choice.Ring >= 1 && choice.Ring <= rings))
+            throw new FormatException($"En la ronda {plan.Spec.Round} los anillos de la zona {zone} van de 1 a {rings}.");
+        if (choice.Sector < 1 || choice.Sector > sectors)
+            throw new FormatException(sectors == 1
+                ? $"En la ronda {plan.Spec.Round} no hay sectores: dejá el sector en 1."
+                : $"En la ronda {plan.Spec.Round} los sectores van de 1 a {sectors}.");
+    }
+
+    private static string Mm(double value) => value.ToString("0.00", CultureInfo.InvariantCulture).Replace('.', ',');
 
     public void Save(CdCalibrationEntry entry)
     {

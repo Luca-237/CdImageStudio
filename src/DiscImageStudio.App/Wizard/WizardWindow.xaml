@@ -73,6 +73,9 @@
                         </Border>
                         <TextBlock Text="{Binding CalibrationText}" Style="{StaticResource BodyText}" FontWeight="SemiBold"
                                    Margin="0,0,0,12" TextWrapping="Wrap" />
+                        <Button Content="Corregir los números de la ronda 4 (no graba nada)" Style="{StaticResource GhostButton}"
+                                HorizontalAlignment="Left" Margin="0,0,0,12" Command="{Binding UndoReadingCommand}"
+                                Visibility="{Binding CanCorrectFinalReading, Converter={StaticResource Visible}}" />
 
                         <Border Style="{StaticResource CardStyle}" Padding="16"
                                 Visibility="{Binding NeedsCalibration, Converter={StaticResource Visible}}">
@@ -117,11 +120,25 @@
                                              Style="{StaticResource CompactTextBox}"
                                              Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
                                 </Grid>
-                                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                    <Button Content="Calcular" Style="{StaticResource PrimaryButton}" Command="{Binding ApplyCalibrationCommand}" />
-                                    <Button Content="No se ve nada claro: repetir la ronda anterior" Style="{StaticResource SecondaryButton}"
-                                            Margin="10,0,0,0" Command="{Binding RepeatRoundCommand}" />
+                                <Button Content="Calcular" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
+                                        Margin="0,12,0,0" Command="{Binding ApplyCalibrationCommand}" />
+
+                                <StackPanel Margin="0,16,0,0" Visibility="{Binding HasReadings, Converter={StaticResource Visible}}">
+                                    <TextBlock Text="Números que ya cargaste" Style="{StaticResource FieldLabel}" />
+                                    <TextBlock Text="{Binding ReadingsText}" Style="{StaticResource HintText}" TextWrapping="Wrap" />
                                 </StackPanel>
+
+                                <TextBlock Text="¿Algo no cierra?" Style="{StaticResource FieldLabel}" Margin="0,16,0,4" />
+                                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                           Text="Si escribiste mal un número, corregilo: no se graba nada y seguís con los mismos discos. Grabar otra vez la ronda anterior gasta un CD-R: usalo solo si en ese disco no se veía nada claro." />
+                                <WrapPanel>
+                                    <Button Content="Corregir el número anterior" Style="{StaticResource SecondaryButton}"
+                                            Margin="0,0,10,8" Command="{Binding UndoReadingCommand}" />
+                                    <Button Content="Volver a escribir todo desde la primera ronda" Style="{StaticResource SecondaryButton}"
+                                            Margin="0,0,10,8" Command="{Binding RestartReadingsCommand}" />
+                                    <Button Content="Grabar otra vez la ronda anterior" Style="{StaticResource GhostButton}"
+                                            Margin="0,0,10,8" Command="{Binding RepeatRoundCommand}" />
+                                </WrapPanel>
                             </StackPanel>
                         </Border>
                     </StackPanel>

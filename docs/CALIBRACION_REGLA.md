@@ -42,8 +42,11 @@ En la ronda 3 cada anillo se divide en 8 sectores; el sector k está marcado con
 interior de la zona, así que se cuenta igual mirando el disco de cualquier lado.
 
 Los rangos de las rondas 2 y 3 dejan margen para elegir el anillo vecino al correcto en la ronda
-anterior. Si el elegido queda en el borde del rango (los dos primeros o los dos últimos), el programa
-lo rechaza: hay que repetir la ronda anterior (un disco más).
+anterior. Si en las rondas 2 o 3 el elegido queda en el borde del rango (los dos primeros o los dos
+últimos), el programa lo rechaza: primero conviene revisar el número de la ronda anterior (sin gastar
+discos, ver «Corregir sin gastar discos»); si estaba bien, se graba otra vez la ronda anterior (un disco
+más). En la ronda 1 no hay ronda anterior: un anillo de la punta se acepta y el programa sugiere grabar la
+ronda 1 otra vez, centrada en ese valor.
 
 ## Por qué hace falta la ronda 4
 
@@ -62,7 +65,10 @@ al azar, después de la ronda 3:
 ## Ronda 4: líneas rectas (`CdLinePlan`)
 
 El disco tiene dos bandas de 61 líneas radiales: A (26 a 40,5 mm) y B (42 a 57 mm), separadas por un
-círculo oscuro fino. Cada línea se dibuja con una geometría un poco distinta, que agrega 1,5° de torsión
+círculo oscuro fino. Hay discos cuya pista termina antes de 57,5 mm (paso de pista más fino): ahí la banda
+B termina medio milímetro antes del final de la zona grabada (por ejemplo a 56,4 mm si la pista termina a
+56,9 mm). Antes el programa rechazaba esos discos con «The outer band must end inside the written area of
+the disc» y la calibración quedaba trabada en la ronda 4. En los demás discos la banda B no cambia. Cada línea se dibuja con una geometría un poco distinta, que agrega 1,5° de torsión
 sobre su banda respecto de la vecina (rango ±45°). En el disco real solo la línea correcta sale **recta y
 apuntando al centro del agujero**; las demás se inclinan para un lado o para el otro. Se verifica
 apoyando una regla sobre la línea: el borde tiene que pasar por el medio del agujero. En la banda A,
@@ -75,7 +81,7 @@ cada línea de diferencia corre esa prolongación unos 1,9 mm en el centro; en l
   varía la geometría en la dirección que no cambia la torsión de la otra (las columnas de la inversa de
   la matriz 2×2 de derivadas), así que las dos respuestas se aplican juntas sin interferirse.
 - Si la línea elegida está entre las dos primeras o las dos últimas, la torsión puede salirse del rango:
-  el programa pide repetir la ronda 3.
+  el programa pide revisar el número de la ronda 3 y, si estaba bien, grabar otra vez la ronda 3.
 
 Simulado (40 discos al azar por caso, modelo de dos parámetros):
 
@@ -87,6 +93,28 @@ Simulado (40 discos al azar por caso, modelo de dos parámetros):
 
 Sobre los presets medidos con paso de pista variable (CMC 43437, Ritek CD-RW), el modelo de dos
 parámetros deja una torsión residual de 1,2° a 2,1° que ninguna ronda puede quitar: es el piso actual.
+
+## Corregir sin gastar discos
+
+Cada número que se escribe queda guardado junto con la geometría exacta del disco del que salió
+(`CdCalibrationEntry.Readings`), y el asistente los muestra en «Números que ya cargaste». Cada disco de
+prueba se dibuja a partir de los números del anterior, así que importa usar el botón correcto:
+
+| Botón | Qué hace | ¿Graba? |
+|---|---|---|
+| Corregir el número anterior | Borra los últimos números y vuelve a la ronda de ese disco, con su geometría exacta: se escriben de nuevo mirando el mismo disco. Si después de esos números ya se había grabado otro disco, ese deja de servir. | No |
+| Volver a escribir todo desde la primera ronda | Vuelve al punto de partida del lote. Se escriben en orden los números de los discos ya grabados; tienen que ser los mismos de la primera vez, si no los discos siguientes dejan de servir. Sirve también para calibraciones guardadas con versiones anteriores, que no tienen los números guardados. | No |
+| Grabar otra vez la ronda anterior | Vuelve una ronda para grabar un disco **nuevo**, centrado en lo medido hasta ahora. El disco viejo de esa ronda ya no sirve: hasta grabar o exportar el nuevo, el programa avisa antes de aceptar números. | Sí, un CD-R |
+
+Antes, «repetir la ronda anterior» volvía una ronda pero dejaba la geometría nueva. Si después se
+escribían los números del disco viejo de esa ronda, se interpretaban contra otro disco y la calibración se
+corría unos 230° cada vez (simulado con un disco de pista hasta 56,9 mm), sin importar el número que se
+pusiera. Ahora el programa avisa en ese caso, y la salida es «Corregir el número anterior».
+
+Al aceptar números, el programa también comprueba que se pueda armar el disco de la ronda siguiente (si no,
+no guarda nada y explica por qué), y después de las rondas 1 y 2 avisa si el disco da una geometría poco
+común (los CD-R de 80 min medidos van de unos 24,8–25,3 a 57,9–58,3 mm): suele ser un anillo contado desde
+afuera.
 
 ## Esperable
 

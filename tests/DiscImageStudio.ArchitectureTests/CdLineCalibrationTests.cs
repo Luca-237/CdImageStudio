@@ -3,27 +3,48 @@ using DiscImageStudio.Cd;
 /// <summary>
 /// Round 4 (straight lines) on simulated discs: the line whose ends line up with the centre on the
 /// "true" disc must remove the twist that the ruler rounds leave, and the drawn lines must lean by
-/// exactly the twist they were given.
+/// exactly the twist they were given. Also on discs whose track ends before 57.5 mm, where the outer band
+/// is cut short instead of refusing the disc.
 /// </summary>
 internal static class CdLineCalibrationTests
 {
     internal static void Run()
     {
-        DrawnTwistMatchesTheLineNumber();
+        DrawnTwistMatchesTheLineNumber(new CdRulerRecord(4, 25.137, 58.112, 359849, 359847));
+        DrawnTwistMatchesTheLineNumber(new CdRulerRecord(4, 24.62, 56.90, 359849, 359847));
         (double, double)[] errors = [(0.00015, -0.0001), (-0.0002, -0.00018), (0.00008, 0.0002), (-0.00012, 0.00005)];
-        foreach ((double e0, double eR) in errors)
+        CdDiscParameters[] truths =
+        [
+            new(25.137, 58.112, 359849),
+            // Track ending before 57 mm: the ruler rounds lead here and the full 42-57 mm band no longer fits.
+            new(24.62, 56.90, 359849),
+            new(24.40, 56.75, 359849),
+        ];
+        foreach (CdDiscParameters truth in truths)
         {
-            CdDiscParameters truth = new(25.137, 58.112, 359849);
-            CdRulerRecord estimate = new(CdLinePlan.LineRound, truth.InnerRadiusMm + e0, truth.OuterRadiusMm + eR, 359849, 359847);
-            double before = TwistSpreadDegrees(new CdLinePlan(estimate).Nominal, truth);
-            CdLinePlan plan = new(estimate);
-            double inner = Straightest(plan, truth, CdLinePlan.InnerSet);
-            double outer = Straightest(plan, truth, CdLinePlan.OuterSet);
-            Require(!CdLinePlan.IsNearEdge(inner) && !CdLinePlan.IsNearEdge(outer), $"error ({e0}, {eR}) lies inside the line range");
-            CdRulerRecord final = plan.Solve(inner, outer);
-            double after = TwistSpreadDegrees(new CdLinePlan(final).Nominal, truth);
-            Require(after < 1.5 && after < before, $"round 4 removes the twist: {before:F2} -> {after:F2} deg");
+            foreach ((double e0, double eR) in errors)
+            {
+                CdRulerRecord estimate = new(CdLinePlan.LineRound, truth.InnerRadiusMm + e0, truth.OuterRadiusMm + eR, 359849, 359847);
+                CdLinePlan plan = new(estimate);
+                double before = TwistSpreadDegrees(plan.Nominal, truth);
+                Require(plan.OuterBand.OuterRadiusMm <= plan.Nominal.OutputOuterRadiusMm - CdLinePlan.OuterBandMarginMm + 1e-9
+                    && plan.OuterBand.OuterRadiusMm <= CdLinePlan.OuterSet.OuterRadiusMm,
+                    $"R={truth.OuterRadiusMm}: the outer band ends inside the written area ({plan.OuterBand.OuterRadiusMm:F3} mm)");
+                double inner = Straightest(plan, truth, plan.InnerBand);
+                double outer = Straightest(plan, truth, plan.OuterBand);
+                Require(!CdLinePlan.IsNearEdge(inner) && !CdLinePlan.IsNearEdge(outer),
+                    $"R={truth.OuterRadiusMm}: error ({e0}, {eR}) lies inside the line range");
+                CdRulerRecord final = plan.Solve(inner, outer);
+                double after = TwistSpreadDegrees(new CdLinePlan(final).Nominal, truth);
+                Require(after < 1.5 && after < before, $"R={truth.OuterRadiusMm}: round 4 removes the twist: {before:F2} -> {after:F2} deg");
+            }
         }
+        Require(new CdLinePlan(new CdRulerRecord(4, 25.1, 58.1, 359849, 359847)).OuterBand == CdLinePlan.OuterSet,
+            "a disc that reaches 57.5 mm keeps the full outer band (same disc as before)");
+        bool refused = false;
+        try { _ = new CdLinePlan(new CdRulerRecord(4, 24.0, 51.0, 359849, 359847)); }
+        catch (ArgumentException) { refused = true; }
+        Require(refused, "a written area too small for the outer band is refused");
         Require(CdCalibrationDiscs.Create(new CdRulerRecord(4, 25.1, 58.1, 359849, 359847)) is CdLinePlan, "round 4 is the line disc");
         Require(CdCalibrationDiscs.Create(new CdRulerRecord(3, 25.1, 58.1, 359849, 359847)) is CdRulerPlan, "round 3 is a ruler disc");
         Require(new CdRulerPlan(new CdRulerRecord(3, 25.1, 58.1, 359849, 359847))
@@ -35,10 +56,10 @@ internal static class CdLineCalibrationTests
     /// On a disc that matches the plan, line k sits at φ_k at the band start and leans by its twist times the
     /// band's growth; the centre line is radial. Checks the drawing (SampleGray), not only the formulas.
     /// </summary>
-    private static void DrawnTwistMatchesTheLineNumber()
+    private static void DrawnTwistMatchesTheLineNumber(CdRulerRecord record)
     {
-        CdLinePlan plan = new(new CdRulerRecord(4, 25.137, 58.112, 359849, 359847));
-        foreach (CdLineSet set in new[] { CdLinePlan.InnerSet, CdLinePlan.OuterSet })
+        CdLinePlan plan = new(record);
+        foreach (CdLineSet set in new[] { plan.InnerBand, plan.OuterBand })
         {
             foreach (int line in new[] { 1, 16, 31, 46, 61 })
             {
@@ -48,11 +69,11 @@ internal static class CdLineCalibrationTests
                         - CdLinePlan.TwistOf(line) * (D(plan, set, radius) - D(plan, set, set.InnerRadiusMm));
                     double measured = LineAngle(plan, radius, expected, line);
                     Require(Math.Abs(Wrap(measured - expected)) < 0.004,
-                        $"band {set.Id} line {line} at {radius} mm: drawn at {measured * 180 / Math.PI:F2} deg, expected {expected * 180 / Math.PI:F2}");
+                        $"R={record.OuterRadiusMm} band {set.Id} line {line} at {radius} mm: drawn at {measured * 180 / Math.PI:F2} deg, expected {expected * 180 / Math.PI:F2}");
                 }
             }
             double lean = D(plan, set, set.OuterRadiusMm) - D(plan, set, set.InnerRadiusMm);
-            Require(Math.Abs(lean - 1) < 0.02, $"band {set.Id}: one unit of twist leans the line one radian ({lean:F4})");
+            Require(Math.Abs(lean - 1) < 0.02, $"R={record.OuterRadiusMm} band {set.Id}: one unit of twist leans the line one radian ({lean:F4})");
         }
     }
 
