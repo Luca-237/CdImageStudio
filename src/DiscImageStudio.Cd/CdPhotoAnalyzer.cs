@@ -173,14 +173,19 @@ public static class CdPhotoAnalyzer
     {
         (double, double) region = (CdSpiralPlan.InnerZoneStartMm + 0.4, plan.OuterEndMm - 0.4);
         int pair = (int)Math.Round(2.0 * CdSpiralPlan.FlipWidthMm / h.Step);
+        // Reflections and glare change slowly with the radius: taken out over a pair of rings, they leave the
+        // half-moon, whose sign the rings alternate. Undoing that sign leaves a smooth signal that is averaged
+        // over a quarter of a millimetre only, so a disc still tens of micrometres off (a fast swirl) keeps it.
+        Complex[] z1 = h.Masked(HighPass(h.Z1, pair / 2)), z2 = h.Masked(HighPass(h.Z2, pair / 2));
         Complex[] w1 = new Complex[h.Count], w2 = new Complex[h.Count];
         for (int i = 0; i < h.Count; i++)
         {
             int sign = plan.FlipSign(h.Radius(i));
-            w1[i] = sign * h.Z1[i];
-            w2[i] = sign * h.Z2[i];
+            w1[i] = sign * z1[i];
+            w2[i] = sign * z2[i];
         }
-        Complex[] s1 = Smooth(w1, pair / 2), s2 = Smooth(w2, pair / 2);
+        int quarter = Math.Max(1, (int)Math.Round(0.25 / h.Step));
+        Complex[] s1 = Smooth(w1, quarter), s2 = Smooth(w2, quarter);
         Orientation orientation = Orient(s1, s2, h, [region]);
         if (orientation.Mirrored)
             for (int i = 0; i < s1.Length; i++) s1[i] = Complex.Conjugate(s1[i]);
@@ -480,7 +485,7 @@ public static class CdPhotoAnalyzer
     private static List<(double Guide, double Seen)> FindGuides(CdSpiralPlan plan, CdPhotoImage photo, Frame frame,
         CentreCurve centres, double step)
     {
-        double reach = 0.3;
+        double reach = plan.IsSearch ? 0.85 : 0.3;
         List<(double, double)> found = [];
         foreach (double guide in plan.GuideRadii)
         {
@@ -584,6 +589,7 @@ public static class CdPhotoAnalyzer
                 anchors.Add((CdSpiralPlan.InnerZoneStartMm - 1.2, CdSpiralPlan.InnerZoneStartMm + 1.2));
                 anchors.Add((CdSpiralPlan.InnerZoneEndMm - 1.0, CdSpiralPlan.OuterZoneStartMm + 1.0));
                 anchors.Add((plan.OuterEndMm - 1.2, Math.Min(end, plan.OuterEndMm + 1.2)));
+                foreach (double guide in plan.GuideRadii) anchors.Add((guide - 0.85, guide + 0.85));
             }
             else
             {

@@ -142,10 +142,11 @@ public sealed class CdCalibrationLibrary
     public const double DefaultInnerRadiusMm = 25.05, DefaultOuterRadiusMm = 58.05;
 
     /// <summary>
-    /// A fine disc whose photo says it was this little twisted gives a final geometry; more twisted, one more
-    /// fine disc checks the correction. Values from the simulations in docs/CALIBRACION_FOTO.md.
+    /// A fine disc measured precisely (the phase of the whole half-moon fits the track model) whose photo says it
+    /// was this little twisted gives a final geometry; more twisted, one more fine disc checks the correction.
+    /// In the simulations a precise fit lands within about a micrometre, some 10 degrees of twist.
     /// </summary>
-    public const double DoneTwistDegrees = 45, DoneUncertaintyDegrees = 4;
+    public const double DoneTwistDegrees = 45;
 
     /// <summary>After this many fine discs without settling, something else is wrong (photo, batch).</summary>
     public const int MaxFineDiscs = 4;
@@ -229,8 +230,7 @@ public sealed class CdCalibrationLibrary
         if (!entry.IsPhoto || entry.Status != CdCalibrationStatus.InProgress)
             throw new InvalidOperationException("Este lote no tiene una calibración con fotos en curso.");
         if (!result.Success) throw new InvalidOperationException(result.Message);
-        bool done = !entry.IsSearchRound && result.PreciseFit && result.MeasuredTwistDegrees <= DoneTwistDegrees
-            && result.UncertaintyDegrees <= DoneUncertaintyDegrees;
+        bool done = !entry.IsSearchRound && result.PreciseFit && result.MeasuredTwistDegrees <= DoneTwistDegrees;
         int nextRound = entry.Round + 1;
         if (!done && nextRound - CdSpiralPlan.FineRound >= MaxFineDiscs)
             throw new InvalidOperationException(

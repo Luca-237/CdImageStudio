@@ -69,7 +69,13 @@ public sealed class CdSpiralPlan : ICdCalibrationDisc
             ]
             : [Zone.Straight(InnerZoneStartMm, OuterEndMm, FlipWidthMm)];
         List<double> guides = [];
-        if (!IsSearch)
+        if (IsSearch)
+        {
+            // One in the middle of each zone, for the centre of a tilted photo: hides only a sliver of the swirl.
+            guides.Add((InnerZoneStartMm + InnerZoneEndMm) / 2);
+            guides.Add((OuterZoneStartMm + OuterEndMm) / 2);
+        }
+        else
             for (double radius = InnerZoneStartMm + GuideOffsetMm; radius < OuterEndMm - 1.0; radius += GuideSpacingMm)
                 guides.Add(radius);
         GuideRadii = guides;
@@ -98,6 +104,8 @@ public sealed class CdSpiralPlan : ICdCalibrationDisc
         foreach (Zone zone in _zones)
         {
             if (guessRadius < zone.Start || guessRadius >= zone.End) continue;
+            if (IsSearch && (Math.Abs(guessRadius - GuideRadii[0]) < GuideWidthMm / 2 || Math.Abs(guessRadius - GuideRadii[1]) < GuideWidthMm / 2))
+                return Dark;
             if (!IsSearch && guessRadius > zone.Start + GuideOffsetMm - 1 && guessRadius < OuterEndMm - 1.0
                 && Math.Abs(Math.IEEERemainder(guessRadius - zone.Start - GuideOffsetMm, GuideSpacingMm)) < GuideWidthMm / 2)
                 return Dark;
@@ -105,7 +113,9 @@ public sealed class CdSpiralPlan : ICdCalibrationDisc
             if (zone.Flipped(guessRadius)) dark = !dark;
             return dark ? Dark : Light;
         }
-        return IsSearch && guessRadius >= InnerZoneEndMm && guessRadius < OuterZoneStartMm ? Dark : Light;
+        // A search disc is dark between the zones and after the drawing: sharp circles for the photo's centre.
+        return IsSearch && ((guessRadius >= InnerZoneEndMm && guessRadius < OuterZoneStartMm) || guessRadius >= OuterEndMm)
+            ? Dark : Light;
     }
 
     /// <summary>Radius of the guessed track at a fraction of the geometry.</summary>
