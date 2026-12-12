@@ -1,5 +1,4 @@
 using System.IO;
-using System.Numerics;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using DiscImageStudio.Burning;
@@ -7,15 +6,15 @@ using DiscImageStudio.Cd;
 using DiscImageStudio.Wizard;
 
 /// <summary>
-/// Drives the CD Studio wizard with a fake drive: batch detection from ATIP, three ruler rounds and the
-/// straight-line round read off a simulated "true" disc, then a data + image burn request. Also the ways
-/// back without burning (correct the last numbers, type everything again from the first disc) and a disc
-/// whose track ends before 57 mm. Must run on an STA thread.
+/// Drives the CD Studio wizard with a fake drive: batch detection from ATIP and ring code, a search disc and
+/// fine discs measured from synthetic phone photos of a simulated "true" disc, then a data + image burn
+/// request. Also where each batch starts, taking a photo back, and that ring-disc calibrations of older
+/// versions are calibrated again. Must run on an STA thread.
 /// </summary>
 internal static class WizardFlowTests
 {
     private const string TdkLeadIn = "97m15s17f";
-    private const string RingCode = "CD-R 80 TDK-TEST 01";
+    private const string RingCode = "CDR80NE";
 
     internal static void Run()
     {
@@ -25,11 +24,9 @@ internal static class WizardFlowTests
         {
             GuideTexts();
             LibraryStarts(folder);
-            ShortTrackDisc(folder);
-            CorrectionsWithoutBurning(folder);
-            LegacyCalibrationRestart(folder);
-            WizardCorrections(folder);
+            LibraryPhotos(folder);
             WizardFlow(folder);
+            DemoFlow();
         }
         finally
         {
@@ -44,6 +41,8 @@ internal static class WizardFlowTests
         string data = WizardBurnGuide.Text(WizardExportKind.DataAndImage, @"C:\x\MI_ALBUM.iso");
         Require(image.Contains("MI_ALBUM.cue") && !image.Contains(".iso"), "picture-only guide opens the CUE");
         Require(data.Contains("MI_ALBUM.iso") && data.Contains("DAO/SAO") && !data.Contains(".cue"), "data guide opens the ISO in DAO");
+        string calibration = WizardBurnGuide.Text(WizardExportKind.Calibration, @"C:\x\disco-de-prueba-1.wav");
+        Require(calibration.Contains("disco-de-prueba-1.cue") && calibration.Contains("foto"), "calibration guide ends with the photo");
     }
 
     private static void LibraryStarts(string folder)
@@ -51,221 +50,62 @@ internal static class WizardFlowTests
         CdCalibrationLibrary library = new(Path.Combine(folder, "starts.json"));
         CdMediaIdentity tdk = new(TdkLeadIn, "79m59s74f", 359849, false, "AAAA-1111");
         CdCalibrationEntry unknown = library.FindOrStart(tdk);
-        Require(unknown.Round == 1 && unknown.Status == CdCalibrationStatus.InProgress, "an unknown batch starts at round 1");
+        Require(unknown is { Round: CdSpiralPlan.SearchRound, Status: CdCalibrationStatus.InProgress, IsPhoto: true },
+            "an unknown batch starts with the search disc");
         CdCalibrationEntry cmc = library.FindOrStart(new("97m26s66f", "79m59s69f", 359844, false, "CWLHT-1744 DL14"));
-        Require(cmc.Round == 3 && Math.Abs(cmc.InnerRadiusMm - 25.278) < 0.01, "a CMC batch starts at round 3 from its preset");
+        Require(cmc.Round == CdSpiralPlan.FineRound && Math.Abs(cmc.InnerRadiusMm - 25.278) < 0.01,
+            "a CMC batch starts at the fine disc from its preset");
         bool rejected = false;
         try { library.FindOrStart(tdk with { RingCode = "" }); } catch (ArgumentException) { rejected = true; }
         Require(rejected, "a batch without ring code is not accepted");
 
-        library.Save(unknown with { Status = CdCalibrationStatus.Done, Round = 4, InnerRadiusMm = 25.1, OuterRadiusMm = 58.0 });
+        library.Save(unknown with { Status = CdCalibrationStatus.Done, Round = 3, InnerRadiusMm = 25.1, OuterRadiusMm = 58.0 });
         Require(library.FindOrStart(tdk with { RingCode = "aaaa 1111" }).Status == CdCalibrationStatus.Done,
             "the same ring code typed differently finds the calibrated batch");
         CdCalibrationEntry sibling = library.FindOrStart(tdk with { RingCode = "BBBB-2222" });
-        Require(sibling is { Round: 3, Status: CdCalibrationStatus.InProgress, InnerRadiusMm: 25.1, OuterRadiusMm: 58.0 },
-            "another mould with the same ATIP starts at round 3 from the calibrated one");
+        Require(sibling is { Round: CdSpiralPlan.FineRound, Status: CdCalibrationStatus.InProgress, InnerRadiusMm: 25.1, OuterRadiusMm: 58.0 },
+            "another mould with the same ATIP starts at the fine disc from the calibrated one");
         Require(new CdMediaIdentity("97m26s66f", "x", 1, false).KnownFactory == "CMC Magnetics", "known factory is named");
+
+        // A batch calibrated with the ring discs of 1.8.x is calibrated again, and is no sibling to start from.
+        CdMediaIdentity old = new("97m10s00f", "79m59s74f", 359849, false, "OLD-1");
+        library.Save(new CdCalibrationEntry(old.Key, old.LeadInTime, old.LeadOutTime, old.Sectors, false,
+            CdCalibrationStatus.Done, 4, 24.9, 57.4, DateTimeOffset.Now, RingCode: "OLD-1"));
+        CdCalibrationEntry again = library.FindOrStart(old);
+        Require(again is { IsPhoto: true, Status: CdCalibrationStatus.InProgress, Round: CdSpiralPlan.SearchRound }
+            && again.Note.Contains("anillos"), "a ring-disc calibration is done again with photos: " + again.Note);
+        Require(library.FindOrStart(old with { RingCode = "OLD-2" }).Round == CdSpiralPlan.SearchRound,
+            "a ring-disc calibration is not a starting point");
     }
 
-    /// <summary>
-    /// A disc whose track ends at 56.9 mm (shorter pitch): read perfectly, the ruler rounds lead below 57 mm, where
-    /// the full straight-line band used to be refused ("The outer band must end inside the written area").
-    /// </summary>
-    private static void ShortTrackDisc(string folder)
+    private static void LibraryPhotos(string folder)
     {
-        CdDiscParameters truth = new(24.62, 56.90, 359849);
-        CdCalibrationLibrary library = new(Path.Combine(folder, "short.json"));
-        CdCalibrationEntry entry = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "SHORT-0001"));
-        entry = library.ApplyRound(entry, Read(entry, truth).Inner, Read(entry, truth).Outer);
-        Require(CdCalibrationLibrary.AdviceAfter(entry) is { } advice && advice.Contains("contaste desde adentro"),
-            "an unusual geometry after round 1 suggests checking the count");
-        entry = Walk(library, entry, truth);
-        Require(entry.Status == CdCalibrationStatus.Done && entry.History.Count == 4, "the short disc calibrates in four discs");
-        double twist = TwistSpreadDegrees(entry.DiscParameters, truth);
-        Require(twist < 1.5, $"the short disc is not twisted ({twist:F2} deg)");
-    }
-
-    /// <summary>A wrong number is taken back and typed again for the same disc; the result is as if it never happened.</summary>
-    private static void CorrectionsWithoutBurning(string folder)
-    {
-        CdDiscParameters truth = new(25.0731, 57.9468, 359849);
-        CdCalibrationLibrary library = new(Path.Combine(folder, "corrections.json"));
-        CdCalibrationEntry entry = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "CORR-0001"));
-        Require(entry.Start == new CdCalibrationStart(1, 24.9, 57.8) && !library.CanRestart(entry), "a new batch records its start");
-        for (int round = 1; round <= 2; round++)
-            entry = library.ApplyRound(entry, Read(entry, truth).Inner, Read(entry, truth).Outer);
-        CdCalibrationEntry beforeRound3 = entry;
-        (CdRulerChoice inner3, CdRulerChoice outer3) = Read(entry, truth);
-        CdCalibrationEntry right = library.ApplyRound(beforeRound3, inner3, outer3);
-
-        // Two rings off on each zone, kept away from the edges of the round so the reading is accepted.
-        CdCalibrationEntry wrong = library.ApplyRound(beforeRound3,
-            new CdRulerChoice(inner3.Ring + 2 <= 14 ? inner3.Ring + 2 : inner3.Ring - 2, inner3.Sector),
-            new CdRulerChoice(outer3.Ring - 2 >= 3 ? outer3.Ring - 2 : outer3.Ring + 2, outer3.Sector));
-        Require(wrong.Round == 4 && wrong.History.Count == 3 && wrong.History[^1].Round == 3, "the wrong reading is kept with its round");
-        CdCalibrationEntry undone = library.UndoLastReading(wrong);
-        Require(undone.Round == 3 && undone.InnerRadiusMm == beforeRound3.InnerRadiusMm
-            && undone.OuterRadiusMm == beforeRound3.OuterRadiusMm && undone.History.Count == 2,
-            "undoing returns to the exact geometry of the round 3 disc");
-        CdCalibrationEntry corrected = library.ApplyRound(undone, inner3, outer3);
-        Require(corrected.InnerRadiusMm == right.InnerRadiusMm && corrected.OuterRadiusMm == right.OuterRadiusMm,
-            "the corrected numbers give the same result as typing them right the first time");
-
-        CdCalibrationEntry reloaded = new CdCalibrationLibrary(Path.Combine(folder, "corrections.json"))
-            .Find(new(TdkLeadIn, "79m59s74f", 359849, false, "CORR-0001"))!;
-        Require(reloaded.History.Count == 3 && reloaded.History[^1] == corrected.History[^1] && reloaded.Start == entry.Start,
-            "readings and start survive a restart of the program");
-        Require(reloaded.History[0].Describe().StartsWith("Ronda 1: anillo", StringComparison.Ordinal)
-            && reloaded.History[2].Describe().Contains("sector"), "readings are described as typed");
-
-        CdCalibrationEntry repeated = library.RepeatPreviousRound(corrected);
-        Require(repeated.Round == 3 && repeated.NeedsNewDisc && repeated.InnerRadiusMm == corrected.InnerRadiusMm,
-            "burning the previous round again keeps the latest geometry and waits for a new disc");
-        Require(!library.MarkNewDiscReady(repeated).NeedsNewDisc, "a new disc clears the wait");
-
-        bool outOfRange = false;
-        try { library.ApplyRound(library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "RANGE-0001")), new(40), new(10)); }
-        catch (FormatException exception) { outOfRange = exception.Message.Contains("van de 1 a 32"); }
-        Require(outOfRange, "a ring past the last one is refused in Spanish");
-        CdCalibrationEntry first = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, "EDGE-0001"));
-        CdCalibrationEntry edge = library.ApplyRound(first, new(16), new(32));
-        Require(edge.Round == 2 && CdCalibrationLibrary.AdviceAfter(edge) is { } edgeAdvice && edgeAdvice.Contains("punta"),
-            "an edge ring in round 1 is kept, with the advice to burn round 1 again");
+        CdCalibrationLibrary library = new(Path.Combine(folder, "photos.json"));
+        CdCalibrationEntry entry = library.FindOrStart(new(TdkLeadIn, "79m59s74f", 359849, false, RingCode));
+        CdPhotoResult search = new(true, 25.07, 57.95, "Medido.", false, 0.3, 0.3, 9000, 500, false, 1);
+        entry = library.ApplyPhoto(entry, search);
+        Require(entry is { Round: CdSpiralPlan.FineRound, InnerRadiusMm: 25.07, OuterRadiusMm: 57.95, Status: CdCalibrationStatus.InProgress },
+            "the search photo leads to the fine disc");
+        CdPhotoResult twisted = new(true, 25.0712, 57.9488, "Medido.", false, 0.9, 0.9, 300, 1, true, 0.05);
+        entry = library.ApplyPhoto(entry, twisted);
+        Require(entry is { Round: 3, Status: CdCalibrationStatus.InProgress }, "a much twisted fine disc asks for one more");
+        CdCalibrationEntry undone = library.UndoLastPhoto(entry);
+        Require(undone is { Round: CdSpiralPlan.FineRound, InnerRadiusMm: 25.07, History.Count: 1 }, "a photo can be taken back");
+        CdPhotoResult straight = new(true, 25.07113, 57.94861, "Medido.", false, 0.9, 0.9, 12, 0.8, true, 0.04);
+        entry = library.ApplyPhoto(undone, straight);
+        Require(entry is { Status: CdCalibrationStatus.Done, InnerRadiusMm: 25.07113 }, "a nearly straight fine disc finishes");
+        CdCalibrationEntry restarted = library.Restart(entry);
+        Require(restarted is { Round: CdSpiralPlan.SearchRound, Status: CdCalibrationStatus.InProgress, History.Count: 0 },
+            "the calibration can start again");
         bool refused = false;
-        try { library.ApplyRound(edge, new(24), new(48)); }
-        catch (InvalidOperationException exception) { refused = exception.Message.Contains("Corregir el número anterior"); }
-        Require(refused, "an edge ring in round 2 points at correcting the previous numbers first");
-    }
-
-    /// <summary>
-    /// A calibration saved before readings were kept, stuck at round 4 after the round 3 numbers were applied twice:
-    /// typing the same numbers again from round 1 rebuilds the exact geometry of every disc.
-    /// </summary>
-    private static void LegacyCalibrationRestart(string folder)
-    {
-        CdDiscParameters truth = new(24.62, 56.90, 359849);
-        string path = Path.Combine(folder, "legacy.json");
-        CdMediaIdentity identity = new(TdkLeadIn, "79m59s74f", 359849, false, "LEGACY-01");
-        CdCalibrationLibrary fresh = new(Path.Combine(folder, "legacy-reference.json"));
-        CdCalibrationEntry reference = fresh.FindOrStart(identity);
-        List<(CdRulerChoice Inner, CdRulerChoice Outer)> readings = [];
-        for (int round = 1; round <= 3; round++)
-        {
-            (CdRulerChoice inner, CdRulerChoice outer) = Read(reference, truth);
-            readings.Add((inner, outer));
-            reference = fresh.ApplyRound(reference, inner, outer);
-        }
-        // Round 3 applied a second time on top of its own result: the old "repeat" trap.
-        CdRulerRecord drifted = new CdRulerPlan(reference.RulerRecord with { Round = 3 }).Solve(readings[2].Inner, readings[2].Outer);
-        string legacyJson = $$"""
-            [
-              {
-                "Key": "{{identity.Key}}",
-                "LeadInTime": "{{TdkLeadIn}}",
-                "LeadOutTime": "79m59s74f",
-                "Sectors": 359849,
-                "IsRewritable": false,
-                "Status": 0,
-                "Round": 4,
-                "InnerRadiusMm": {{drifted.InnerRadiusMm.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}},
-                "OuterRadiusMm": {{drifted.OuterRadiusMm.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}},
-                "UpdatedAt": "2026-12-11T18:00:00-03:00",
-                "Note": "",
-                "RingCode": "LEGACY-01"
-              }
-            ]
-            """;
-        File.WriteAllText(path, legacyJson);
-        CdCalibrationLibrary library = new(path);
-        CdCalibrationEntry stuck = library.Find(identity) ?? throw new InvalidOperationException("legacy entry not loaded");
-        Require(stuck.History.Count == 0 && stuck.Start is null && !stuck.NeedsNewDisc && library.CanRestart(stuck),
-            "a calibration saved by the previous version loads without readings");
-        Require(CdCalibrationLibrary.CreateDisc(stuck.RulerRecord) is CdLinePlan, "its round 4 disc can now be drawn");
-        bool noUndo = false;
-        try { library.UndoLastReading(stuck); }
-        catch (InvalidOperationException exception) { noUndo = exception.Message.Contains("primera ronda"); }
-        Require(noUndo, "without readings, undo points at typing everything again");
-
-        CdCalibrationEntry restarted = library.RestartReadings(stuck);
-        Require(restarted is { Round: 1, InnerRadiusMm: 24.9, OuterRadiusMm: 57.8, Status: CdCalibrationStatus.InProgress }
-            && restarted.History.Count == 0, "typing everything again starts from the first disc");
-        foreach ((CdRulerChoice inner, CdRulerChoice outer) in readings)
-            restarted = library.ApplyRound(restarted, inner, outer);
-        Require(restarted.Round == 4 && restarted.InnerRadiusMm == reference.InnerRadiusMm
-            && restarted.OuterRadiusMm == reference.OuterRadiusMm, "the same numbers rebuild the round 4 geometry exactly");
-        restarted = Walk(library, restarted, truth);
-        double twist = TwistSpreadDegrees(restarted.DiscParameters, truth);
-        Require(restarted.Status == CdCalibrationStatus.Done && twist < 1.5, $"the recovered batch calibrates ({twist:F2} deg)");
-    }
-
-    /// <summary>The wizard buttons: correct the last numbers, type everything again, burn the previous round again.</summary>
-    private static void WizardCorrections(string folder)
-    {
-        CdDiscParameters truth = new(25.0731, 57.9468, 359849);
-        CdAtipInfo atip = new(TdkLeadIn, "79m59s74f", 359849, false);
-        FakeBurner burner = new(atip);
-        WizardViewModel wizard = new(new FakeProbe(atip), burner, new CdCalibrationLibrary(Path.Combine(folder, "buttons.json")),
-            (_, _) => true);
-        wizard.DetectDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
-        wizard.RingCode = "BUTTONS-01";
-        wizard.ConfirmRingCodeCommand.Execute(null);
-        Require(!wizard.UndoReadingCommand.CanExecute(null) && !wizard.RestartReadingsCommand.CanExecute(null)
-            && !wizard.RepeatRoundCommand.CanExecute(null), "a fresh batch has nothing to correct or repeat");
-
-        (CdRulerChoice inner, CdRulerChoice outer) = Read(wizard.Calibration!, truth);
-        wizard.RingA = (inner.Ring + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        wizard.RingB = outer.Ring.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        wizard.ApplyCalibrationCommand.Execute(null);
-        Require(wizard.Calibration is { Round: 2 } && wizard.HasReadings && wizard.ReadingsText.Contains("Ronda 1"),
-            "the typed numbers are listed: " + wizard.StatusText);
-        Require(wizard.UndoReadingCommand.CanExecute(null) && wizard.RepeatRoundCommand.CanExecute(null), "round 2 can go back");
-
-        wizard.UndoReadingCommand.Execute(null);
-        Require(wizard.Calibration is { Round: 1, InnerRadiusMm: 24.9, OuterRadiusMm: 57.8 } && !wizard.HasReadings,
-            "correcting goes back to the round 1 disc: " + wizard.StatusText);
-        Require(wizard.RingA == (inner.Ring + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
-            "the numbers to correct are filled in");
-        wizard.RingA = inner.Ring.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        wizard.ApplyCalibrationCommand.Execute(null);
-        Require(wizard.Calibration is { Round: 2 }, "the corrected round 1 is applied: " + wizard.StatusText);
-
-        wizard.RepeatRoundCommand.Execute(null);
-        Require(wizard.Calibration is { Round: 1, NeedsNewDisc: true } && wizard.CalibrationText.Contains("NUEVO"),
-            "burning the previous round again asks for a new disc: " + wizard.CalibrationText);
-        wizard.BurnCalibrationDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
-        Require(wizard.Calibration is { Round: 1, NeedsNewDisc: false }, "the new disc was burned: " + wizard.StatusText);
-
-        wizard.RestartReadingsCommand.Execute(null);
-        Require(wizard.Calibration is { Round: 1, InnerRadiusMm: 24.9, OuterRadiusMm: 57.8 } && !wizard.HasReadings,
-            "typing everything again goes back to the first disc: " + wizard.StatusText);
-    }
-
-    private static CdCalibrationEntry Walk(CdCalibrationLibrary library, CdCalibrationEntry entry, CdDiscParameters truth)
-    {
-        while (entry.Status == CdCalibrationStatus.InProgress)
-        {
-            (CdRulerChoice inner, CdRulerChoice outer) = Read(entry, truth);
-            entry = library.ApplyRound(entry, inner, outer);
-        }
-        return entry;
-    }
-
-    /// <summary>What a careful reader sees on the disc of the entry's current round.</summary>
-    private static (CdRulerChoice Inner, CdRulerChoice Outer) Read(CdCalibrationEntry entry, CdDiscParameters truth)
-    {
-        if (entry.Round == CdLinePlan.LineRound)
-        {
-            CdLinePlan lines = new(entry.RulerRecord);
-            return (new(Straightest(lines, truth, lines.InnerBand)), new(Straightest(lines, truth, lines.OuterBand)));
-        }
-        CdRulerPlan plan = new(entry.RulerRecord);
-        CdRulerCell inner = Crispest(plan, truth, plan.Spec.InnerZone.Id), outer = Crispest(plan, truth, plan.Spec.OuterZone.Id);
-        return (new(inner.Ring, inner.Sector), new(outer.Ring, outer.Sector));
+        try { library.ApplyPhoto(restarted, search with { Success = false, Message = "No se ve" }); }
+        catch (InvalidOperationException) { refused = true; }
+        Require(refused, "a failed photo is not applied");
     }
 
     private static void WizardFlow(string folder)
     {
-        CdDiscParameters truth = new(25.0731, 57.9468, 359849);
+        (double t0, double t1) = (25.0731, 57.9468);
         CdAtipInfo atip = new(TdkLeadIn, "79m59s74f", 359849, false);
         FakeBurner burner = new(atip);
         string libraryPath = Path.Combine(folder, "library.json");
@@ -276,53 +116,45 @@ internal static class WizardFlowTests
         Require(wizard.BatchText.Contains(TdkLeadIn), "the factory code is shown");
         wizard.RingCode = RingCode;
         wizard.ConfirmRingCodeCommand.Execute(null);
-        Require(wizard.Calibration is { Round: 1 } && wizard.NeedsCalibration && !wizard.NeedsRingCode,
+        Require(wizard.Calibration is { Round: CdSpiralPlan.SearchRound } && wizard.NeedsCalibration && !wizard.NeedsRingCode,
             "the ring code starts the batch calibration: " + wizard.StatusText);
         Require(!wizard.NextCommand.CanExecute(null), "an uncalibrated batch cannot continue");
+        Require(wizard.ShowExamples && wizard.ExampleFirst is not null && wizard.ExampleSecond is not null,
+            "the examples of the test disc are shown");
 
         string exports = Path.Combine(folder, "exportado");
         Directory.CreateDirectory(exports);
         wizard.ExportCalibrationAsync(exports).GetAwaiter().GetResult();
-        string wave = Path.Combine(exports, "calibracion-ronda1.wav");
-        Require(File.Exists(wave) && new FileInfo(wave).Length > 359_000L * 2352, "the calibration disc is exported: " + wizard.StatusText);
-        Require(File.ReadAllText(Path.ChangeExtension(wave, ".cue")).Contains("calibracion-ronda1.wav"), "the CUE points at the WAV");
-        string guide = File.ReadAllText(Path.Combine(exports, WizardBurnGuide.FileName));
-        Require(guide.Contains("calibracion-ronda1.cue") && guide.Contains("NO el .wav"), "the guide says to open the CUE");
+        string wave = Path.Combine(exports, "disco-de-prueba-1.wav");
+        Require(File.Exists(wave) && new FileInfo(wave).Length > 359_000L * 2352, "the test disc is exported: " + wizard.StatusText);
+        Require(File.ReadAllText(Path.ChangeExtension(wave, ".cue")).Contains("disco-de-prueba-1.wav"), "the CUE points at the WAV");
         Directory.Delete(exports, recursive: true);
 
-        for (int round = 1; round <= 4; round++)
+        int discs = 0;
+        while (wizard.NeedsCalibration)
         {
+            Require(++discs <= 4, "the calibration settles within four test discs: " + wizard.StatusText);
             wizard.BurnCalibrationDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
             OpticalBurnRequest request = burner.Last ?? throw new InvalidOperationException("no calibration burn");
             Require(request.MediaKind == OpticalBurnMediaKind.CdAudio && request.RequiredCdAtip == atip && request.EjectOnSuccess,
-                $"round {round} burns a guarded CD audio ruler");
+                $"test disc {discs} burns a guarded CD audio track");
             Require(request.WriteSpeed?.SectorsPerSecond == 300, "the slowest write speed is chosen");
 
-            if (round == CdLinePlan.LineRound)
-            {
-                Require(wizard.IsLineRound && wizard.InnerChoiceLabel.Contains("línea"), "round 4 asks for lines");
-                CdLinePlan lines = new(wizard.Calibration!.RulerRecord);
-                wizard.RingA = Straightest(lines, truth, lines.InnerBand).ToString();
-                wizard.RingB = Straightest(lines, truth, lines.OuterBand).ToString();
-            }
-            else
-            {
-                CdRulerPlan plan = new(wizard.Calibration!.RulerRecord);
-                CdRulerCell inner = Crispest(plan, truth, plan.Spec.InnerZone.Id), outer = Crispest(plan, truth, plan.Spec.OuterZone.Id);
-                wizard.RingA = inner.Ring.ToString(); wizard.SectorA = inner.Sector.ToString();
-                wizard.RingB = outer.Ring.ToString(); wizard.SectorB = outer.Sector.ToString();
-            }
-            wizard.ApplyCalibrationCommand.Execute(null);
-            Require(round == 4 ? wizard.IsCalibrated : wizard.Calibration!.Round == round + 1, $"round {round} applied: " + wizard.StatusText);
+            CdSpiralPlan plan = new(wizard.Calibration!.RulerRecord);
+            (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, new PhotoConditions(40 + discs));
+            wizard.LoadPhoto(photo, Display(photo));
+            Require(wizard.ShowPhoto && !wizard.MeasurePhotoCommand.CanExecute(null), "the photo is shown and needs its edge marked");
+            foreach (CdPhotoPoint point in rim) wizard.AddRimPoint(point.X, point.Y);
+            Require(wizard.RimOutline.Count > 0 && wizard.MeasurePhotoCommand.CanExecute(null), "the marked edge is drawn");
+            wizard.MeasurePhotoCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+            Require(wizard.Calibration!.History.Count == discs, $"photo {discs} measured: " + wizard.StatusText);
         }
-        Require(wizard.IsCalibrated, "four rounds calibrate the batch: " + wizard.StatusText);
-        Require(Math.Abs(wizard.Calibration!.InnerRadiusMm - truth.InnerRadiusMm) < 0.0003
-            && Math.Abs(wizard.Calibration.OuterRadiusMm - truth.OuterRadiusMm) < 0.0003, "calibration reaches the true radii");
-        double twist = TwistSpreadDegrees(wizard.Calibration.DiscParameters, truth);
-        Require(twist < 1.5, $"the calibrated picture is not twisted ({twist:F2} deg)");
+        Require(wizard.IsCalibrated && discs <= 3, $"the batch is calibrated with {discs} test discs: " + wizard.StatusText);
+        double twist = CdPhotoAnalyzer.TwistBetween(wizard.Calibration!.InnerRadiusMm, wizard.Calibration.OuterRadiusMm, t0, t1, 359849);
+        Require(twist < 4, $"the calibrated picture is nearly straight ({twist:F2} deg)");
         Require(new CdCalibrationLibrary(libraryPath).Find(new(TdkLeadIn, "79m59s74f", 359849, false, RingCode))?.Status
             == CdCalibrationStatus.Done, "the calibration is saved for the batch");
-        Require(wizard.NextCommand.CanExecute(null), "a calibrated batch can continue");
+        Require(wizard.NextCommand.CanExecute(null) && wizard.ShowDesignPreview, "a calibrated batch can continue");
 
         wizard.NextCommand.Execute(null);
         wizard.IsDataMode = true;
@@ -341,6 +173,18 @@ internal static class WizardFlowTests
         wizard.SetImage(picture);
         wizard.Scale = 1.2;
         Require(wizard.Preview is BitmapSource { PixelWidth: 520 }, "the preview is redrawn");
+        Require(wizard.CanMoveImage, "the picture can be dragged on the preview");
+        ImageSource before = wizard.Preview!;
+        wizard.MoveImageBy(0.1, -0.05);
+        wizard.MoveImageBy(5, 0);
+        Require(Math.Abs(wizard.OffsetX - WizardViewModel.MaxOffset) < 1e-9 && Math.Abs(wizard.OffsetY + 0.05) < 1e-9,
+            $"dragging moves the picture, within the disc ({wizard.OffsetX}, {wizard.OffsetY})");
+        Require(!ReferenceEquals(before, wizard.Preview), "dragging redraws the preview");
+        wizard.ZoomImageBy(100);
+        Require(wizard.Scale == WizardViewModel.MaxScale, "the wheel size stops at the largest size");
+        wizard.CenterImageCommand.Execute(null);
+        Require(wizard.OffsetX == 0 && wizard.OffsetY == 0, "the picture can be centred again");
+        wizard.Scale = 1.2;
         wizard.NextCommand.Execute(null);
         Require(wizard.IsBurnStep && wizard.SummaryText.Contains("datos + imagen"), "the burn step shows the summary");
 
@@ -352,58 +196,40 @@ internal static class WizardFlowTests
         Require(burner.ProducedBytes == final.ContentLength, $"the data + image stream is produced completely ({burner.ProducedBytes}): {wizard.StatusText}");
     }
 
-    private static double Straightest(CdLinePlan plan, CdDiscParameters truth, CdLineSet set)
+    /// <summary>The demo calibrates its simulated disc from the example photos, and its burns burn nothing.</summary>
+    private static void DemoFlow()
     {
-        double pa = Progress(truth, set.InnerRadiusMm), pb = Progress(truth, set.OuterRadiusMm);
-        double Twist(CdDiscParameters h) => Math.Abs(Theta(h, pb) - Theta(h, pa) - (Theta(truth, pb) - Theta(truth, pa)));
-        return Enumerable.Range(1, CdLinePlan.LinesPerSet).MinBy(line => Twist(plan.HypothesisFor(set.Id, line)));
-    }
-
-    private static double TwistSpreadDegrees(CdDiscParameters estimate, CdDiscParameters truth)
-    {
-        double min = double.MaxValue, max = double.MinValue;
-        for (int i = 0; i <= 200; i++)
+        WizardViewModel demo = WizardViewModel.CreateDemo((_, _) => true);
+        Require(demo.IsDemo, "the demo says so");
+        demo.DetectDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+        demo.RingCode = "DEMO";
+        demo.ConfirmRingCodeCommand.Execute(null);
+        Require(demo.NeedsCalibration && demo.UseDemoPhotoCommand.CanExecute(null), "the demo offers the example photo: " + demo.StatusText);
+        int discs = 0;
+        while (demo.NeedsCalibration)
         {
-            double p = Progress(truth, 26 + 31.0 * i / 200);
-            double error = Theta(estimate, p) - Theta(truth, p);
-            min = Math.Min(min, error);
-            max = Math.Max(max, error);
-        }
-        return (max - min) * 180 / Math.PI;
-    }
-
-    private static double Theta(CdDiscParameters disc, double progress) =>
-        disc.PolarFromByte((long)(progress * disc.GeometryBytes)).ThetaRadians;
-
-    private static double Progress(CdDiscParameters disc, double radius) =>
-        (radius * radius - disc.InnerRadiusMm * disc.InnerRadiusMm)
-        / (disc.OuterRadiusMm * disc.OuterRadiusMm - disc.InnerRadiusMm * disc.InnerRadiusMm);
-
-    private static CdRulerCell Crispest(CdRulerPlan plan, CdDiscParameters truth, string zone) =>
-        plan.Cells.Where(c => c.Zone == zone).MaxBy(c => Coherence(plan, truth, c))!;
-
-    private static double Coherence(CdRulerPlan plan, CdDiscParameters truth, CdRulerCell cell)
-    {
-        double radius = cell.LocalRadiusMm - cell.OffsetMm, r0 = plan.Nominal.InnerRadiusMm, r1 = plan.Nominal.OuterRadiusMm;
-        long ByteAt(double r) => (long)((r * r - r0 * r0) / (r1 * r1 - r0 * r0) * plan.Nominal.GeometryBytes);
-        long first = ByteAt(radius - 0.075), end = ByteAt(radius + 0.075);
-        Complex sum = Complex.Zero;
-        int count = 0;
-        double width = 2 * Math.PI / plan.Spec.SectorsPerRing;
-        for (int i = 0; i < 3000; i++)
-        {
-            long position = first + (end - first) * i / 3000;
-            if (plan.Spec.SectorsPerRing > 1)
+            Require(++discs <= 4, "the demo calibration settles: " + demo.StatusText);
+            demo.BurnCalibrationDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+            demo.UseDemoPhotoCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+            Require(demo.HasPhoto, "the example photo is loaded: " + demo.StatusText);
+            // The example photo is 1500 px for 128 mm: the disc edge (60 mm) is 703 px from the centre.
+            for (int k = 0; k < 8; k++)
             {
-                double angle = plan.Nominal.PolarFromByte(position).ThetaRadians % (2 * Math.PI);
-                if (angle < 0) angle += 2 * Math.PI;
-                if ((int)(angle / width) != cell.Sector - 1) continue;
+                double a = (2 * Math.PI * k / 8) + 0.3;
+                demo.AddRimPoint(750 + (703.125 * Math.Cos(a)), 750 + (703.125 * Math.Sin(a)));
             }
-            sum += Complex.FromPolarCoordinates(1, cell.Spokes
-                * (cell.Hypothesis.PolarFromByte(position).ThetaRadians - truth.PolarFromByte(position).ThetaRadians));
-            count++;
+            demo.MeasurePhotoCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+            Require(demo.Calibration!.History.Count == discs, $"demo photo {discs} measured: " + demo.StatusText);
         }
-        return count == 0 ? 0 : sum.Magnitude / count;
+        double twist = CdPhotoAnalyzer.TwistBetween(demo.Calibration!.InnerRadiusMm, demo.Calibration.OuterRadiusMm,
+            DemoDrive.TrueInnerRadiusMm, DemoDrive.TrueOuterRadiusMm, DemoDrive.Atip.LeadOutSectors);
+        Require(demo.IsCalibrated && twist < 4, $"the demo disc is calibrated ({twist:F1} deg): " + demo.StatusText);
+    }
+
+    private static BitmapSource Display(CdPhotoImage photo)
+    {
+        byte[] pixels = photo.Gray.Select(v => (byte)Math.Clamp(v * 255, 0, 255)).ToArray();
+        return BitmapSource.Create(photo.Width, photo.Height, 96, 96, PixelFormats.Gray8, null, pixels, photo.Width);
     }
 
     private static void WriteTestPicture(string path)

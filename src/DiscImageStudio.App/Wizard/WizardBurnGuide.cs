@@ -100,9 +100,9 @@ internal static class WizardBurnGuide
                 text.AppendLine("- El dibujo se ve en la cara grabada, con luz y de costado.");
                 break;
             case WizardExportKind.Calibration:
-                text.AppendLine("- El disco suena a ruido: es solo para mirar los anillos.");
-                text.AppendLine("- Después anotá en CD Studio (paso 1, «Calibración del lote») el anillo más nítido de cada zona");
-                text.AppendLine("  (rondas 1 a 3) o la línea que apunta al centro del agujero (ronda 4).");
+                text.AppendLine("- El disco suena a ruido: es solo para sacarle una foto.");
+                text.AppendLine("- Sacale una foto con el celular (de frente, el disco ocupando casi toda la foto, luz pareja y sin");
+                text.AppendLine("  reflejos de lámparas) y cargala en CD Studio, paso 1, «Calibración del lote» > «Cargar foto del disco».");
                 break;
             default:
                 text.AppendLine("- Es un CD de audio de una pista que suena a ruido: el disco es el dibujo.");

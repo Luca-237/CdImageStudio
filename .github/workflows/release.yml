@@ -158,6 +158,10 @@ jobs:
               $stableExe = 'DiscImageStudio-win-x64.exe'
               Copy-Item -LiteralPath $path -Destination (Join-Path $directory $stableExe)
               $hashes += "$hash  $stableExe"
+              # Same program: a name with "demo" opens CD Studio with a simulated burner and disc.
+              $demoExe = 'DiscImageStudio-demo-win-x64.exe'
+              Copy-Item -LiteralPath $path -Destination (Join-Path $directory $demoExe)
+              $hashes += "$hash  $demoExe"
             }
           }
           $checksum = $hashes -join "`n"

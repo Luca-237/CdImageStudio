@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Español
+
+- Calibración con foto del celular: cada disco de prueba se fotografía, se toca el borde del disco sobre la
+  foto y el programa mide solo cuánto se torció el dibujo. Reemplaza a los discos de anillos y líneas, que
+  había que leer a ojo. Un lote nuevo lleva 2 o 3 discos; otro molde de una fábrica ya calibrada, 1 o 2.
+- El asistente muestra ejemplos de cómo se ve cada disco de prueba y consejos para sacar la foto.
+- «Deshacer la última foto» y «Empezar la calibración de nuevo» no graban nada.
+- Las calibraciones hechas con los discos de anillos de la 1.8 no se usan: el lote se calibra otra vez.
+- Diseño: el dibujo se mueve arrastrándolo sobre la vista previa, la rueda del mouse cambia el tamaño y
+  «Centrar el dibujo» lo vuelve al medio.
+- Demo para probar sin grabadora ni disco: `DiscImageStudio-demo-win-x64.exe` (o `--demo`) simula la grabadora,
+  el CD-R y las fotos de los discos de prueba.
+
 ## [1.8.2] - 2026-12-11
 
 ### Español

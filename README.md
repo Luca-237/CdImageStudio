@@ -33,7 +33,7 @@ Graba un dibujo visible en la cara de datos del CD, solo o junto con tu música,
 | Discos | CD, DVD y Blu-ray de una capa | Solo CD-R de 80 min / 700 MB |
 | Idioma | Varios idiomas | Español |
 | Interfaz | Editor completo con pestañas | Asistente de 5 pasos con vista previa siempre visible |
-| Calibración | Manual, con fotos del disco y parámetros | Reconoce el lote del disco y lo calibra con hasta 4 discos de prueba |
+| Calibración | Manual, con fotos del disco y parámetros | Reconoce el lote del disco y lo calibra con 2 o 3 discos de prueba y una foto del celular de cada uno |
 | Grabación | Integrada o exportando imágenes | Integrada con un botón, o exportando con una guía paso a paso |
 
 El editor completo del original sigue incluido: desde el asistente se abre con **Modo avanzado**.
@@ -65,21 +65,16 @@ de milímetro alcanza para que el dibujo salga torcido. Por eso CD Studio calibr
 
 - El lote es el código de fábrica (ATIP, lo lee el programa) más el código del anillo central (lo copiás
   vos). El ATIP solo no alcanza: hay lotes con el mismo ATIP que difieren lo suficiente para arruinar el dibujo.
-- Un lote nuevo se calibra con **hasta 4 discos de prueba**. Los tres primeros traen anillos numerados:
-  mirás cuál se ve más nítido en cada zona y escribís el número. El cuarto trae líneas: elegís la que sale
-  recta hacia el centro del agujero, y eso endereza el dibujo.
+- Un lote nuevo se calibra con **2 o 3 discos de prueba**. Grabás el disco, le sacás una foto con el celular,
+  la cargás y tocás el borde del disco sobre la foto: el programa mide solo cuánto se torció el dibujo. No hay
+  que contar anillos ni elegir líneas. Al lado de cada paso se ve un ejemplo de cómo tiene que quedar el disco.
 - Un molde nuevo de una fábrica que ya calibraste, o de una fábrica que el proyecto original midió, se
-  calibra con 2 discos.
+  calibra con 1 o 2 discos.
 - La calibración queda guardada en la PC: los próximos discos del mismo lote no gastan discos de prueba.
-- Si escribiste mal un número, se corrige sin gastar discos: «Corregir el número anterior» vuelve al disco
-  de esa ronda, y «Volver a escribir todo desde la primera ronda» permite cargar de nuevo los números de los
-  discos que ya grabaste. «Grabar otra vez la ronda anterior» es solo para cuando un disco no se lee.
-- Los discos cuya pista termina antes de 57,5 mm también se calibran: la zona de afuera del cuarto disco se
-  acorta para entrar en la parte grabada.
-- En simulación el dibujo queda torcido menos de 1,5° si leés bien las líneas, y entre 2° y 4° si te
-  equivocás por una.
+- Si una foto salió mal, «Deshacer la última foto» vuelve al mismo disco para cargar otra: no se graba nada.
+- Las calibraciones hechas con los discos de anillos de la versión 1.8 no se usan: ese lote se calibra de nuevo.
 
-Los detalles técnicos están en [docs/CALIBRACION_REGLA.md](docs/CALIBRACION_REGLA.md).
+Los detalles, y cómo sacar la foto, están en [docs/CALIBRACION_FOTO.md](docs/CALIBRACION_FOTO.md).
 
 ## Plan B: grabar con otro programa
 
@@ -97,6 +92,15 @@ Descargá el ejecutable portable para **Windows 10 / 11 (64 bits)**:
 
 - **[Descargar CD Studio para Windows (`DiscImageStudio-win-x64.exe`)](https://github.com/Luca-237/CdImageStudio/releases/latest/download/DiscImageStudio-win-x64.exe)**
 - [Ver todas las versiones y sumas SHA-256 (Releases)](https://github.com/Luca-237/CdImageStudio/releases)
+
+### Demo para probar sin grabadora ni disco
+
+- **[Descargar la demo (`DiscImageStudio-demo-win-x64.exe`)](https://github.com/Luca-237/CdImageStudio/releases/latest/download/DiscImageStudio-demo-win-x64.exe)**
+
+Es el mismo programa con una grabadora y un CD-R simulados: recorre los 5 pasos como si hubiera un disco en la
+bandeja, sin grabar nada. Para calibrar, «Usar foto de ejemplo (demo)» carga una foto simulada del disco de
+prueba, donde marcás el borde y medís igual que con una foto real. Las calibraciones de la demo se guardan
+aparte y se borran cada vez que se abre. También se abre la demo con `DiscImageStudio.exe --demo`.
 
 ## Requisitos
 

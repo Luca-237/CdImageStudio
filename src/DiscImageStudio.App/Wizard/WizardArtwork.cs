@@ -28,7 +28,10 @@ internal static class WizardArtwork
     }
 
     /// <summary>Picture scaled to cover the disc (scale 1), rotated, on a white (unburned-looking) canvas.</summary>
-    internal static BitmapSource Compose(BitmapSource? picture, double scale, double rotationDegrees, int size)
+    /// <param name="offsetX">Horizontal shift of the picture, as a fraction of the disc width (positive to the right).</param>
+    /// <param name="offsetY">Vertical shift of the picture, as a fraction of the disc width (positive downward).</param>
+    internal static BitmapSource Compose(BitmapSource? picture, double scale, double rotationDegrees, double offsetX,
+        double offsetY, int size)
     {
         DrawingVisual visual = new();
         using (DrawingContext context = visual.RenderOpen())
@@ -38,8 +41,10 @@ internal static class WizardArtwork
             {
                 double cover = size / Math.Min(picture.PixelWidth, (double)picture.PixelHeight);
                 double width = picture.PixelWidth * cover * scale, height = picture.PixelHeight * cover * scale;
+                context.PushTransform(new TranslateTransform(offsetX * size, offsetY * size));
                 context.PushTransform(new RotateTransform(rotationDegrees, size / 2.0, size / 2.0));
                 context.DrawImage(picture, new Rect((size - width) / 2, (size - height) / 2, width, height));
+                context.Pop();
                 context.Pop();
             }
         }

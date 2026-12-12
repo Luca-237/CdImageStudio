@@ -31,6 +31,12 @@ if (args is ["--test-lines"])
     return;
 }
 
+if (args is ["--test-photo"])
+{
+    CdPhotoCalibrationTests.Run();
+    return;
+}
+
 if (args is ["--test-wizard"])
 {
     RunWizardTests();

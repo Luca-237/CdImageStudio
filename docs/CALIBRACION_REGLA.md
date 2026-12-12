@@ -1,5 +1,8 @@
 # Calibración por regla de anillos y líneas rectas (CD-R 80 min)
 
+> Reemplazada desde la versión 1.9 por la [calibración con foto del disco](CALIBRACION_FOTO.md). Este documento
+> describe el método de las versiones 1.8.x, que el asistente ya no usa.
+
 Objetivo: calibrar un lote de CD-R sin marcar puntos en fotos, con la menor cantidad de discos.
 
 ## Qué es un lote

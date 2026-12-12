@@ -30,7 +30,12 @@
         <!-- Steps -->
         <StackPanel Grid.Column="0" Grid.RowSpan="2" Margin="0,0,16,0">
             <TextBlock Text="CD Studio" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,4" />
-            <TextBlock Text="CD-R TDK 80 min" Style="{StaticResource HintText}" Margin="0,0,0,20" />
+            <TextBlock Text="CD-R TDK 80 min" Style="{StaticResource HintText}" Margin="0,0,0,12" />
+            <Border Background="#FFB45309" CornerRadius="6" Padding="10,8" Margin="0,0,0,12"
+                    Visibility="{Binding IsDemo, Converter={StaticResource Visible}}">
+                <TextBlock Foreground="White" TextWrapping="Wrap" FontSize="12"
+                           Text="DEMOSTRACIÓN: grabadora y disco simulados. No se graba nada." />
+            </Border>
             <ListBox ItemsSource="{Binding Steps}" SelectedIndex="{Binding StepIndex, Mode=OneWay}"
                      IsHitTestVisible="False" BorderThickness="0" Background="Transparent">
                 <ListBox.ItemTemplate>
@@ -73,9 +78,13 @@
                         </Border>
                         <TextBlock Text="{Binding CalibrationText}" Style="{StaticResource BodyText}" FontWeight="SemiBold"
                                    Margin="0,0,0,12" TextWrapping="Wrap" />
-                        <Button Content="Corregir los números de la ronda 4 (no graba nada)" Style="{StaticResource GhostButton}"
-                                HorizontalAlignment="Left" Margin="0,0,0,12" Command="{Binding UndoReadingCommand}"
-                                Visibility="{Binding CanCorrectFinalReading, Converter={StaticResource Visible}}" />
+                        <WrapPanel Margin="0,0,0,12" Visibility="{Binding IsCalibrated, Converter={StaticResource Visible}}">
+                            <Button Content="Deshacer la última foto (no graba nada)" Style="{StaticResource GhostButton}"
+                                    Margin="0,0,10,0" Command="{Binding UndoPhotoCommand}"
+                                    Visibility="{Binding CanUndoFinalPhoto, Converter={StaticResource Visible}}" />
+                            <Button Content="Calibrar este lote de nuevo" Style="{StaticResource GhostButton}"
+                                    Command="{Binding RestartCalibrationCommand}" />
+                        </WrapPanel>
 
                         <Border Style="{StaticResource CardStyle}" Padding="16"
                                 Visibility="{Binding NeedsCalibration, Converter={StaticResource Visible}}">
@@ -89,55 +98,42 @@
                                     <Button Content="Exportar para otro programa…" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
                                             IsEnabled="{Binding CanExportCalibration}" Click="ExportCalibration_Click" />
                                 </StackPanel>
-                                <TextBlock Text="2. Mirá el disco grabado y anotá lo que ves." Style="{StaticResource BodyText}" />
+                                <TextBlock Text="2. Sacale una foto con el celular y cargala." Style="{StaticResource BodyText}" />
                                 <TextBlock Text="{Binding RoundInstructions}" Style="{StaticResource HintText}" TextWrapping="Wrap"
                                            Margin="0,6,0,10" />
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="90" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="70" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-                                    <TextBlock Text="{Binding InnerChoiceLabel}" VerticalAlignment="Center" Margin="0,0,8,6" />
-                                    <TextBox Grid.Column="1" Text="{Binding RingA, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource CompactTextBox}" Margin="0,0,12,6" />
-                                    <TextBlock Grid.Column="2" Text="sector" VerticalAlignment="Center" Margin="0,0,8,6"
-                                               Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
-                                    <TextBox Grid.Column="3" Text="{Binding SectorA, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource CompactTextBox}" Margin="0,0,0,6"
-                                             Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
-                                    <TextBlock Grid.Row="1" Text="{Binding OuterChoiceLabel}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding RingB, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource CompactTextBox}" Margin="0,0,12,0" />
-                                    <TextBlock Grid.Row="1" Grid.Column="2" Text="sector" VerticalAlignment="Center" Margin="0,0,8,0"
-                                               Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
-                                    <TextBox Grid.Row="1" Grid.Column="3" Text="{Binding SectorB, UpdateSourceTrigger=PropertyChanged}"
-                                             Style="{StaticResource CompactTextBox}"
-                                             Visibility="{Binding IsSectorRound, Converter={StaticResource Visible}}" />
-                                </Grid>
-                                <Button Content="Calcular" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"
-                                        Margin="0,12,0,0" Command="{Binding ApplyCalibrationCommand}" />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                    <Button Content="Cargar foto del disco…" Style="{StaticResource PrimaryButton}" Click="LoadPhoto_Click" />
+                                    <Button Content="Usar foto de ejemplo (demo)" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0"
+                                            Command="{Binding UseDemoPhotoCommand}"
+                                            Visibility="{Binding IsDemo, Converter={StaticResource Visible}}" />
+                                    <Button Content="Quitar la foto" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                                            Command="{Binding ClearPhotoCommand}"
+                                            Visibility="{Binding HasPhoto, Converter={StaticResource Visible}}" />
+                                </StackPanel>
+                                <StackPanel Visibility="{Binding HasPhoto, Converter={StaticResource Visible}}">
+                                    <TextBlock Text="3. Marcá el borde del disco en la foto (a la derecha) y medí." Style="{StaticResource BodyText}" />
+                                    <TextBlock Text="{Binding RimText}" Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,10" />
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="Medir la foto" Style="{StaticResource PrimaryButton}"
+                                                Command="{Binding MeasurePhotoCommand}" />
+                                        <Button Content="Borrar el último punto" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0"
+                                                Command="{Binding RemoveLastRimPointCommand}" />
+                                    </StackPanel>
+                                </StackPanel>
 
                                 <StackPanel Margin="0,16,0,0" Visibility="{Binding HasReadings, Converter={StaticResource Visible}}">
-                                    <TextBlock Text="Números que ya cargaste" Style="{StaticResource FieldLabel}" />
+                                    <TextBlock Text="Fotos ya medidas" Style="{StaticResource FieldLabel}" />
                                     <TextBlock Text="{Binding ReadingsText}" Style="{StaticResource HintText}" TextWrapping="Wrap" />
                                 </StackPanel>
 
                                 <TextBlock Text="¿Algo no cierra?" Style="{StaticResource FieldLabel}" Margin="0,16,0,4" />
                                 <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,0,0,8"
-                                           Text="Si escribiste mal un número, corregilo: no se graba nada y seguís con los mismos discos. Grabar otra vez la ronda anterior gasta un CD-R: usalo solo si en ese disco no se veía nada claro." />
+                                           Text="Si una foto salió mal medida, deshacela y cargá otra del mismo disco: no se graba nada. Si el disco no se ve en la foto, probá con otra luz antes de grabar otro." />
                                 <WrapPanel>
-                                    <Button Content="Corregir el número anterior" Style="{StaticResource SecondaryButton}"
-                                            Margin="0,0,10,8" Command="{Binding UndoReadingCommand}" />
-                                    <Button Content="Volver a escribir todo desde la primera ronda" Style="{StaticResource SecondaryButton}"
-                                            Margin="0,0,10,8" Command="{Binding RestartReadingsCommand}" />
-                                    <Button Content="Grabar otra vez la ronda anterior" Style="{StaticResource GhostButton}"
-                                            Margin="0,0,10,8" Command="{Binding RepeatRoundCommand}" />
+                                    <Button Content="Deshacer la última foto" Style="{StaticResource SecondaryButton}"
+                                            Margin="0,0,10,8" Command="{Binding UndoPhotoCommand}" />
+                                    <Button Content="Empezar la calibración de nuevo" Style="{StaticResource GhostButton}"
+                                            Margin="0,0,10,8" Command="{Binding RestartCalibrationCommand}" />
                                 </WrapPanel>
                             </StackPanel>
                         </Border>
@@ -183,6 +179,8 @@
                         </DockPanel>
                         <TextBlock Text="Tamaño" Style="{StaticResource FieldLabel}" />
                         <Slider Minimum="0.4" Maximum="2.5" Value="{Binding Scale}" Margin="0,0,0,12" />
+                        <Button Content="Centrar el dibujo" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
+                                Margin="0,0,0,12" Command="{Binding CenterImageCommand}" />
                         <TextBlock Text="Giro" Style="{StaticResource FieldLabel}" />
                         <Slider Minimum="-180" Maximum="180" Value="{Binding Rotation}" Margin="0,0,0,12" />
                         <TextBlock Text="Brillo" Style="{StaticResource FieldLabel}" />
@@ -226,14 +224,67 @@
             </ScrollViewer>
         </Border>
 
-        <!-- Constant preview -->
-        <StackPanel Grid.Column="2" Margin="16,0,0,0">
-            <TextBlock Text="Vista previa de la cara grabada" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
-            <Border CornerRadius="8" ClipToBounds="True" Background="{DynamicResource DiscCanvasBackdropBrush}">
-                <Image Source="{Binding Preview}" Width="520" Height="520" Stretch="Uniform" />
-            </Border>
-            <TextBlock Text="El resultado real depende de la luz y del ángulo." Style="{StaticResource HintText}" Margin="0,8,0,0" />
-        </StackPanel>
+        <!-- Constant preview; during calibration, the examples or the photo being marked -->
+        <Grid Grid.Column="2" Margin="16,0,0,0" Width="520">
+            <StackPanel Visibility="{Binding ShowDesignPreview, Converter={StaticResource Visible}}">
+                <TextBlock Text="Vista previa de la cara grabada" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
+                <Border CornerRadius="8" ClipToBounds="True" Background="{DynamicResource DiscCanvasBackdropBrush}">
+                    <Image x:Name="PreviewImage" Source="{Binding Preview}" Width="520" Height="520" Stretch="Uniform"
+                           MouseLeftButtonDown="Preview_MouseLeftButtonDown" MouseMove="Preview_MouseMove"
+                           MouseLeftButtonUp="Preview_MouseLeftButtonUp" LostMouseCapture="Preview_LostMouseCapture"
+                           MouseWheel="Preview_MouseWheel">
+                        <Image.Style>
+                            <Style TargetType="Image">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding CanMoveImage}" Value="True">
+                                        <Setter Property="Cursor" Value="SizeAll" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Image.Style>
+                    </Image>
+                </Border>
+                <TextBlock Text="Arrastrá el dibujo para moverlo y usá la rueda del mouse para agrandarlo o achicarlo."
+                           Style="{StaticResource HintText}" Margin="0,8,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding CanMoveImage, Converter={StaticResource Visible}}" />
+                <TextBlock Text="El resultado real depende de la luz y del ángulo." Style="{StaticResource HintText}" Margin="0,4,0,0" />
+            </StackPanel>
+
+            <StackPanel Visibility="{Binding ShowExamples, Converter={StaticResource Visible}}">
+                <TextBlock Text="Así se ve el disco de prueba" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <Image Source="{Binding ExampleFirst}" Width="250" Height="250" Stretch="Uniform" />
+                        <TextBlock Text="{Binding ExampleFirstCaption}" Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <Image Source="{Binding ExampleSecond}" Width="250" Height="250" Stretch="Uniform" />
+                        <TextBlock Text="{Binding ExampleSecondCaption}" Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,14,0,0"
+                           Text="En el disco real el dibujo se ve más tenue y con reflejos de colores: es normal. Lo mide el programa, no hace falta distinguir detalles a simple vista." />
+            </StackPanel>
+
+            <StackPanel Visibility="{Binding ShowPhoto, Converter={StaticResource Visible}}">
+                <TextBlock Text="Tocá el borde de afuera del disco" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
+                <Border CornerRadius="8" ClipToBounds="True" Background="Black" Width="520" Height="520">
+                    <Viewbox Stretch="Uniform">
+                        <Grid x:Name="PhotoSurface" MouseLeftButtonDown="Photo_MouseLeftButtonDown" Cursor="Cross">
+                            <Image Source="{Binding Photo}" Stretch="Fill" />
+                            <Canvas x:Name="PhotoOverlay" IsHitTestVisible="False" />
+                        </Grid>
+                    </Viewbox>
+                </Border>
+                <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,8,0,0"
+                           Text="Tocá justo sobre el borde, en 6 a 10 lugares repartidos alrededor del disco (no hace falta que sean exactos: el programa afina solo)." />
+            </StackPanel>
+        </Grid>
 
         <!-- Status and navigation -->
         <DockPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,14,0,0">

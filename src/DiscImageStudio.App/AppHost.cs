@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using DiscImageStudio.Services;
@@ -17,10 +18,19 @@ internal static class AppHost
         // paths, which is why switching never migrates old cache.
         TempFiles.TryConfigureCacheDirectory(settings.CacheDirectory);
         // CD Studio opens on the step-by-step wizard; the full editor stays one click away.
-        Wizard.WizardWindow window = new(settings, store);
+        Wizard.WizardWindow window = new(settings, store, IsDemo());
         InstallFaultHandlers(application, window.Dispatcher, window.ReportUnhandledFault);
         return application.Run(window);
     }
+
+    /// <summary>
+    /// The demo runs with a simulated burner and disc: started with --demo, or from an executable whose name says
+    /// "demo" (the release publishes the same program as DiscImageStudio-demo-win-x64.exe).
+    /// </summary>
+    private static bool IsDemo() =>
+        Environment.GetCommandLineArgs().Skip(1).Any(arg => string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase))
+        || System.IO.Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? string.Empty)
+            .Contains("demo", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Installs the design-token theme at the application scope so every window,
     /// control template, and embedded UserControl can resolve resource lookups. The light
