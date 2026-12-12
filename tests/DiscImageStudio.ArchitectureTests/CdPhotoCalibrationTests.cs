@@ -162,6 +162,11 @@ internal static class CdPhotoCalibrationTests
 
     public static void Run()
     {
+        if (GitHubAnnotations.Enabled)
+            CdPhotoAnalyzer.Trace = line =>
+            {
+                if (!line.StartsWith("rate r=", StringComparison.Ordinal)) lock (Traces) Traces.Add(line);
+            };
         if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_TRACE") is not null)
             CdPhotoAnalyzer.Trace = line => { if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_RATES") is not null || !line.StartsWith("rate r=", StringComparison.Ordinal)) Console.WriteLine("   " + line); };
         string only = Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_ONLY") ?? "search fine chain";
@@ -169,6 +174,7 @@ internal static class CdPhotoCalibrationTests
         if (only.Contains("fine")) FineStraightensTheDrawing();
         if (only.Contains("chain")) ChainFromNothing();
         GitHubAnnotations.Notice("Fotos simuladas:\n" + string.Join("\n", Reports));
+        GitHubAnnotations.Notice("Detalle de seed 1 y 11:\n" + string.Join("\n", Detail));
         if (Failures.Count > 0)
         {
             string summary = $"{Failures.Count} casos fallaron:\n" + string.Join("\n", Failures);
@@ -251,7 +257,7 @@ internal static class CdPhotoCalibrationTests
         }
     }
 
-    private static readonly List<string> Reports = [], Failures = [];
+    private static readonly List<string> Reports = [], Failures = [], Traces = [], Detail = [];
 
     private static void Report(string what, double t0, double t1, PhotoConditions c, CdPhotoResult r, double left)
     {
@@ -260,6 +266,11 @@ internal static class CdPhotoCalibrationTests
             + $"mirror={r.Mirrored} cov={r.InnerCoverage:F2}/{r.OuterCoverage:F2} rms={r.ResidualRms:F3} seen={r.MeasuredTwistDegrees:F0} "
             + $"left={left:F2} deg (+-{r.UncertaintyDegrees:F2}) precise={r.PreciseFit} {r.Message}");
         Reports.Add(line);
+        lock (Traces)
+        {
+            if (c.Seed is 1 or 11) Detail.AddRange(Traces.Select(t => $"[{c.Seed}] {t}"));
+            Traces.Clear();
+        }
         if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VERBOSE") is not null) Console.WriteLine(line);
     }
 

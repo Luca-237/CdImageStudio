@@ -85,14 +85,12 @@ public static class CdPhotoAnalyzer
         CentreCurve centres = CentreCurve.Measure(plan, photo, frame, start, end, step * 4);
         // The rim gives the scale only to the tolerance of the disc diameter (0.5 %). On a fine disc the end of the
         // drawing sits where the guess says, within micrometres, and the inverted rings need the radius that precise.
+        List<(double Guide, double Seen)> guides = FindGuides(plan, photo, frame, centres, step);
         double scale = 1.0;
         if (!plan.IsSearch)
         {
-            (double du, double dv) = centres.At(plan.OuterEndMm);
-            _ = du;
-            _ = dv;
-            scale = GuideScale(plan, photo, frame, centres, step) ?? 1.0;
-            Trace?.Invoke(FormattableString.Invariant($"scale {scale:F5} (guide circles)"));
+            scale = GuideScale(guides) ?? 1.0;
+            Trace?.Invoke(FormattableString.Invariant($"scale {scale:F5} ({guides.Count} guide circles)"));
         }
         Harmonics h = Harmonics.Empty(start, end, step);
         for (double from = start; from < end; from += 0.5)
@@ -100,6 +98,10 @@ public static class CdPhotoAnalyzer
             (double du, double dv) = centres.At(from + 0.25);
             h.Fill(photo, frame.Shift(du, dv).Scaled(scale), from, Math.Min(end + step, from + 0.5), AngleSteps);
         }
+        // A guide circle is a sharp dark line: the smallest error in its centre turns it into a strong first
+        // harmonic that does not wind. The half-moon is measured between them.
+        foreach ((double _, double seen) in guides)
+            h.Mask((seen / scale) - GuideMaskMm, (seen / scale) + GuideMaskMm);
 
         return plan.IsSearch ? AnalyzeSearch(plan, h) : AnalyzeFine(plan, h);
     }
@@ -138,8 +140,8 @@ public static class CdPhotoAnalyzer
             (CdSpiralPlan.InnerZoneStartMm + 0.7, CdSpiralPlan.InnerZoneEndMm - 0.7),
             (CdSpiralPlan.OuterZoneStartMm + 0.7, plan.OuterEndMm - 0.7),
         ];
-        Complex[] y1 = HighPass(h.Z1, (int)Math.Round(0.5 / h.Step));
-        Complex[] y2 = HighPass(h.Z2, (int)Math.Round(0.5 / h.Step));
+        Complex[] y1 = h.Masked(HighPass(h.Z1, (int)Math.Round(0.5 / h.Step)));
+        Complex[] y2 = h.Masked(HighPass(h.Z2, (int)Math.Round(0.5 / h.Step)));
         List<RateSample> samples = MeasureRates(y1, h, regions, windowMm: 0.4, everyMm: 0.15);
         Orientation orientation = Orient(y1, y2, h, samples.Select(x => (x.Radius - 0.2, x.Radius + 0.2)));
         if (orientation.Mirrored) samples = samples.Select(x => x with { Rate = -x.Rate }).ToList();
@@ -195,7 +197,7 @@ public static class CdPhotoAnalyzer
         }
 
         // Too twisted for the inverted rings to work: measure how fast it winds, as on a round 1 disc.
-        Complex[] y1 = HighPass(h.Z1, (int)Math.Round(0.5 / h.Step));
+        Complex[] y1 = h.Masked(HighPass(h.Z1, (int)Math.Round(0.5 / h.Step)));
         List<RateSample> samples = MeasureRates(y1, h, [region], windowMm: 0.4, everyMm: 0.15);
         if (orientation.Mirrored) samples = samples.Select(x => x with { Rate = -x.Rate }).ToList();
         double rateCoverage = Coverage(samples, region);
@@ -468,19 +470,34 @@ public static class CdPhotoAnalyzer
         }
     }
 
+    /// <summary>Half the width of the strip left out around each guide circle: the line plus the photo's blur.</summary>
+    private const double GuideMaskMm = (CdSpiralPlan.GuideWidthMm / 2) + 0.12;
+
     /// <summary>
-    /// On a fine disc the guide circles sit where the guessed track puts them, to a few micrometres: the ratio of
-    /// where the photo shows them gives the photo's radial scale (the median, so one misread circle does not count).
+    /// Where the photo shows each guide circle, in millimetres of the rim frame. On a fine disc they sit where
+    /// the guessed track puts them, within micrometres; on a search disc within about half a millimetre.
     /// </summary>
-    private static double? GuideScale(CdSpiralPlan plan, CdPhotoImage photo, Frame frame, CentreCurve centres, double step)
+    private static List<(double Guide, double Seen)> FindGuides(CdSpiralPlan plan, CdPhotoImage photo, Frame frame,
+        CentreCurve centres, double step)
     {
-        List<double> ratios = [];
-        foreach (double guide in plan.GuideRadii.Where(g => g > 35))
+        double reach = plan.IsSearch ? 0.8 : 0.5;
+        List<(double, double)> found = [];
+        foreach (double guide in plan.GuideRadii)
         {
             (double du, double dv) = centres.At(guide);
-            if (DarkLineRadius(photo, frame.Shift(du, dv), guide - 0.5, guide + 0.5, step) is { } seen)
-                ratios.Add(seen / guide);
+            if (DarkLineRadius(photo, frame.Shift(du, dv), guide - reach, guide + reach, step) is { } seen)
+                found.Add((guide, seen));
         }
+        return found;
+    }
+
+    /// <summary>
+    /// The photo's radial scale on a fine disc, from the outer guide circles (the median, so one misread circle
+    /// does not count). The rim alone gives it only to the tolerance of the disc diameter.
+    /// </summary>
+    private static double? GuideScale(List<(double Guide, double Seen)> guides)
+    {
+        List<double> ratios = guides.Where(g => g.Guide > 35).Select(g => g.Seen / g.Guide).ToList();
         if (ratios.Count < 3) return null;
         double median = ratios.Order().ElementAt(ratios.Count / 2);
         return Math.Abs(median - 1) < 0.02 ? median : null;
@@ -697,6 +714,27 @@ public static class CdPhotoAnalyzer
         public Complex[] Z2 { get; }
 
         public int Count => Z1.Length;
+
+        private bool[]? _masked;
+
+        /// <summary>Leaves out the radii between two values (sets their harmonics to zero, now and in <see cref="Masked"/>).</summary>
+        public void Mask(double from, double to)
+        {
+            _masked ??= new bool[Count];
+            for (int i = Index(from); i <= Index(to); i++)
+            {
+                _masked[i] = true;
+                Z1[i] = Z2[i] = Complex.Zero;
+            }
+        }
+
+        public Complex[] Masked(Complex[] values)
+        {
+            if (_masked is not null)
+                for (int i = 0; i < values.Length; i++)
+                    if (_masked[i]) values[i] = Complex.Zero;
+            return values;
+        }
 
         public double Radius(int index) => Start + (index * Step);
 
