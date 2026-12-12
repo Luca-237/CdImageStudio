@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [1.9.0] - 2026-12-12
+
 ### Español
 
 - Calibración con foto del celular: cada disco de prueba se fotografía, se toca el borde del disco sobre la
@@ -14,6 +16,8 @@
   «Centrar el dibujo» lo vuelve al medio.
 - Demo para probar sin grabadora ni disco: `DiscImageStudio-demo-win-x64.exe` (o `--demo`) simula la grabadora,
   el CD-R y las fotos de los discos de prueba.
+- Estado: la calibración con foto mide bien en simulación con fotos normales; con fotos muy tenues, con
+  reflejos fuertes o muy inclinadas todavía puede fallar o pedir un disco más. Falta probarla con discos reales.
 
 ## [1.8.2] - 2026-12-11
 
