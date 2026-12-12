@@ -10,6 +10,10 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
+// On GitHub Actions a failure also becomes an annotation, readable on the run page without signing in.
+if (GitHubAnnotations.Enabled)
+    AppDomain.CurrentDomain.UnhandledException += (_, e) => GitHubAnnotations.Error(e.ExceptionObject.ToString() ?? "unknown failure");
+
 if (args is ["--test-media-identification"])
 {
     MediaIdentificationTests.Run();

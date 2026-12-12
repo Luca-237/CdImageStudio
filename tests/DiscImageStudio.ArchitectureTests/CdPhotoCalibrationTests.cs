@@ -168,6 +168,13 @@ internal static class CdPhotoCalibrationTests
         if (only.Contains("search")) SearchFindsTheBatch();
         if (only.Contains("fine")) FineStraightensTheDrawing();
         if (only.Contains("chain")) ChainFromNothing();
+        GitHubAnnotations.Notice("Fotos simuladas:\n" + string.Join("\n", Reports));
+        if (Failures.Count > 0)
+        {
+            string summary = $"{Failures.Count} casos fallaron:\n" + string.Join("\n", Failures);
+            GitHubAnnotations.Error(summary);
+            throw new InvalidOperationException(summary);
+        }
         Console.WriteLine("CD photo calibration tests passed.");
     }
 
@@ -244,22 +251,23 @@ internal static class CdPhotoCalibrationTests
         }
     }
 
+    private static readonly List<string> Reports = [], Failures = [];
+
     private static void Report(string what, double t0, double t1, PhotoConditions c, CdPhotoResult r, double left)
     {
-        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VERBOSE") is null) return;
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+        string line = string.Create(CultureInfo.InvariantCulture,
             $"{what,-8} seed {c.Seed,3}: ok={r.Success} {r.InnerRadiusMm:F5}/{r.OuterRadiusMm:F5} (err {1000 * (r.InnerRadiusMm - t0):F2}/{1000 * (r.OuterRadiusMm - t1):F2} um) "
             + $"mirror={r.Mirrored} cov={r.InnerCoverage:F2}/{r.OuterCoverage:F2} rms={r.ResidualRms:F3} seen={r.MeasuredTwistDegrees:F0} "
-            + $"left={left:F2} deg (+-{r.UncertaintyDegrees:F2}) precise={r.PreciseFit} {r.Message}"));
+            + $"left={left:F2} deg (+-{r.UncertaintyDegrees:F2}) precise={r.PreciseFit} {r.Message}");
+        Reports.Add(line);
+        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VERBOSE") is not null) Console.WriteLine(line);
     }
 
     private static void Require(bool condition, string message)
     {
         if (condition) return;
-        // Survey mode: list every miss instead of stopping at the first one.
-        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_SURVEY") is not null)
-            Console.WriteLine("   FALLA: " + message);
-        else
-            throw new InvalidOperationException(message);
+        // Every case runs; the misses are listed together at the end.
+        Failures.Add(message);
+        Console.WriteLine("   FALLA: " + message);
     }
 }

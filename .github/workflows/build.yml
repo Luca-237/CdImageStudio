@@ -118,6 +118,7 @@ jobs:
         run: dotnet run --project tests/DiscImageStudio.ArchitectureTests --configuration Release --no-build -- --skip-calibration-boundary
 
       - name: Test CD Studio photo calibration and wizard
+        if: ${{ !cancelled() }}
         env:
           CDSTUDIO_PHOTO_VERBOSE: "1"
         run: |

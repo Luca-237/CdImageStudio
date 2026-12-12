@@ -141,7 +141,8 @@ internal static class WizardFlowTests
             Require(request.WriteSpeed?.SectorsPerSecond == 300, "the slowest write speed is chosen");
 
             CdSpiralPlan plan = new(wizard.Calibration!.RulerRecord);
-            (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, new PhotoConditions(40 + discs));
+            (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, 
+                new PhotoConditions(40 + discs, Contrast: 0.15, Noise: 0.01));
             wizard.LoadPhoto(photo, Display(photo));
             Require(wizard.ShowPhoto && !wizard.MeasurePhotoCommand.CanExecute(null), "the photo is shown and needs its edge marked");
             foreach (CdPhotoPoint point in rim) wizard.AddRimPoint(point.X, point.Y);
