@@ -18,11 +18,26 @@
 - Disco de búsqueda: si la foto está espejada se decide por cuál de las dos lecturas ajusta mejor el remolino,
   no solo por la forma de la media luna. La cadena completa de un lote nuevo (búsqueda y dos de ajuste) termina
   calibrada en simulación; antes fallaba desde el primer disco.
+- Calibración con foto: el centro del disco se busca pesando cada borde por cuánto se ve por encima del grano
+  de la foto. En fotos tenues o con ruido, los círculos guía casi no se ven y movían el centro casi 1 mm; eso
+  daba medidas «precisas» con el dibujo girado hasta media vuelta.
+- Calibración con foto: los reflejos se descartan por zonas de unos 2 mm, no píxel por píxel. En el borde de un
+  arcoíris, las partes claras del dibujo se descartaban antes que las oscuras y aparecía una media luna falsa
+  (fotos con arcoíris medían el dibujo hasta 80° girado). Donde falta un pedazo del círculo, el brillo se ajusta
+  con hasta el sexto armónico, porque el dibujo tiene bordes nítidos.
+- Calibración con foto: todas las fotos precisas de los discos de ajuste de un lote se combinan, cada una según
+  su incertidumbre, y una que no coincide con las demás queda afuera. Una foto con mucho reflejo ya no decide
+  sola el disco final; si las fotos todavía no son seguras, el asistente pide otra foto del mismo disco (sin
+  grabar otro) antes de dar el lote por calibrado.
+- Pruebas: simulación de lotes enteros (búsqueda, ajustes y disco final) con cada foto sacada de otra manera al
+  azar.
 - Diseño: el dibujo se achica o agranda arrastrando una de sus esquinas en la vista previa, además de la rueda
   del mouse. El tamaño mínimo baja de 40 % a 4 % del ancho del disco (unos 5 mm), para meter logos en el anillo
   libre sin tocar la zona de los archivos. La barra de tamaño es logarítmica y muestra el tamaño en mm.
-- Estado: todo lo anterior está probado con fotos simuladas, no con discos reales. Un disco de búsqueda con
-  grabado claro y celular inclinado 10° todavía mide mal en simulación.
+- Estado: todo lo anterior está probado con fotos simuladas, no con discos reales. En 12 lotes simulados con
+  fotos sacadas al azar (de buenas a muy malas), 10 terminan con el dibujo derecho (10° o menos) en 2 o 3
+  discos; uno termina bien pero con 5 discos, porque su disco de búsqueda se midió muy lejos, y otro queda
+  girado 22°, con dos fotos desviadas para el mismo lado.
 
 ## [1.9.0] - 2026-12-12
 

@@ -540,7 +540,7 @@ public sealed partial class WizardViewModel : ObservableObject
         try
         {
             CdSpiralPlan plan = (CdSpiralPlan)CdCalibrationLibrary.CreateDisc(entry.RulerRecord);
-            CdPhotoResult result = await Task.Run(() => Measure(plan, data, rim));
+            CdPhotoResult result = await Task.Run(() => CdPhotoAnalyzer.AnalyzeBest(plan, data, rim));
             if (!result.Success)
             {
                 StatusText = result.Message;
@@ -548,13 +548,18 @@ public sealed partial class WizardViewModel : ObservableObject
             }
             Calibration = _library.ApplyPhoto(entry, result);
             string mirrored = result.Mirrored ? " (la foto estaba espejada; se tuvo en cuenta)" : string.Empty;
+            double twist = Calibration.History[^1].TwistDegrees;
+            bool anotherPhoto = !IsCalibrated && !entry.IsSearchRound && Calibration.Round == entry.Round;
             StatusText = IsCalibrated
                 ? string.Create(CultureInfo.CurrentCulture,
-                    $"¡Lote calibrado!{mirrored} El disco de prueba estaba girado {result.MeasuredTwistDegrees:N0}° y quedó corregido. Ya podés grabar tus CDs con este lote.")
+                    $"¡Lote calibrado!{mirrored} El disco de prueba estaba girado {twist:N0}° y quedó corregido. Ya podés grabar tus CDs con este lote.")
                 : entry.IsSearchRound
                     ? $"Medido{mirrored}. Ahora va el disco de ajuste: poné otro CD-R del mismo lote y grabalo."
-                    : string.Create(CultureInfo.CurrentCulture,
-                        $"Medido{mirrored}: el disco estaba girado {result.MeasuredTwistDegrees:N0}° entre el centro y el borde. Falta un disco de ajuste más para confirmar la corrección: grabalo y sacale una foto.");
+                    : anotherPhoto
+                        ? $"Medido{mirrored}, pero la foto tiene mucho reflejo o poco contraste y la medida todavía no es segura. "
+                            + "Sacale otra foto al mismo disco, con otra luz o desde otro ángulo (no hace falta grabar otro): las fotos se combinan."
+                        : string.Create(CultureInfo.CurrentCulture,
+                            $"Medido{mirrored}: el disco estaba girado {twist:N0}° entre el centro y el borde. Falta un disco de ajuste más para confirmar la corrección: grabalo y sacale una foto.");
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
@@ -705,19 +710,6 @@ public sealed partial class WizardViewModel : ObservableObject
         BitmapSource bitmap = BitmapSource.Create(size, size, 96, 96, PixelFormats.Gray8, null, pixels, size);
         bitmap.Freeze();
         return bitmap;
-    }
-
-    /// <summary>
-    /// Measures with the reflections left out; when that does not give a precise measure, the whole photo is
-    /// tried too (a dye of an unusual colour could be taken for a reflection) and the better result is kept.
-    /// </summary>
-    internal static CdPhotoResult Measure(CdSpiralPlan plan, CdPhotoImage data, IReadOnlyList<CdPhotoPoint> rim)
-    {
-        CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, data, rim);
-        if ((result.Success && result.PreciseFit) || data.Unreliable is null) return result;
-        CdPhotoResult whole = CdPhotoAnalyzer.Analyze(plan, data.WithoutMask(), rim);
-        if (whole.Success && (whole.PreciseFit || !result.Success)) return whole;
-        return result;
     }
 
     /// <summary>Colour photo with the reflections marked (see <see cref="CdPhotoImage.FromBgra"/>).</summary>

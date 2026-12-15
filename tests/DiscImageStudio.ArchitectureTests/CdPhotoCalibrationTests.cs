@@ -34,6 +34,9 @@ internal static class SyntheticPhoto
         double distance = c.DistanceMm, tilt = c.TiltDegrees * Math.PI / 180, spin = random.NextDouble() * 2 * Math.PI;
         double trackStart = random.NextDouble() * 2 * Math.PI;
         double cx = size / 2.0 + random.Next(-20, 21), cy = size / 2.0 + random.Next(-20, 21);
+        // A pixel's own point is its centre (the renderer samples x + 0.25 and x + 0.75); the program counts pixels
+        // from their centres.
+        CdPhotoAnalyzer.TraceTruthCentre = (cx - 0.5, cy - 0.5);
         double length = CdSpiralPlan.TrackLengthMm(plan.Record.Sectors);
         double range = (t1 * t1) - (t0 * t0);
         long geometryBytes = plan.Nominal.GeometryBytes, totalBytes = plan.Nominal.TotalBytes;
@@ -213,12 +216,14 @@ internal static class CdPhotoCalibrationTests
             };
         if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_TRACE") is not null)
             CdPhotoAnalyzer.Trace = line => { if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_RATES") is not null || !line.StartsWith("rate r=", StringComparison.Ordinal)) Console.WriteLine("   " + line); };
-        string only = Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_ONLY") ?? "search fine chain rainbow rim";
+        string only = Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_ONLY") ?? "search fine chain rainbow rim batches";
         if (only.Contains("search")) SearchFindsTheBatch();
         if (only.Contains("fine")) FineStraightensTheDrawing();
         if (only.Contains("chain")) ChainFromNothing();
         if (only.Contains("rainbow")) RainbowIsLeftOut();
         if (only.Contains("rim")) RimIsFoundAlone();
+        if (only.Contains("batches")) WholeBatches();
+        if (only.Contains("precision")) Precision();
         GitHubAnnotations.Notice("Fotos simuladas:\n" + string.Join("\n", Reports));
         GitHubAnnotations.Notice("Detalle de seed 1 y 11:\n" + string.Join("\n", Detail));
         if (Failures.Count > 0)
@@ -246,6 +251,7 @@ internal static class CdPhotoCalibrationTests
         foreach ((double t0, double t1, PhotoConditions conditions) in cases)
         {
             (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, conditions);
+            SaveForLooking(photo, $"search-{conditions.Seed}");
             CdPhotoAnalyzer.TraceTruth = (t0, t1);
             CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, AutoRim(photo, rim));
             double left = CdPhotoAnalyzer.TwistBetween(result.InnerRadiusMm, result.OuterRadiusMm, t0, t1, Sectors);
@@ -339,6 +345,217 @@ internal static class CdPhotoCalibrationTests
         }
     }
 
+    /// <summary>
+    /// The whole story of a batch, as the wizard runs it: an unknown CD-R batch (track radii anywhere in the
+    /// 80 minute range), a search disc, fine discs until the photo says the drawing came out straight, each photo
+    /// taken differently (tilt, mirror, faint or lighter burn, glare, a rainbow in colour, the edge found alone or
+    /// marked by hand). A photo that cannot be measured is taken again, as the user would. At the end the final
+    /// disc is laid out with the calibrated geometry through <see cref="CdDiscParameters"/>, the same code that
+    /// draws the user's picture, and compared with where every byte really lands on the batch's track.
+    /// </summary>
+    private static void WholeBatches()
+    {
+        int count = int.TryParse(Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_BATCHES"), out int n) ? n : 8;
+        int first = int.TryParse(Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_FIRST_BATCH"), out int f) ? f : 1;
+        for (int batch = first; batch < first + count; batch++)
+        {
+            Random random = new(batch * 7919);
+            double t0 = 24.6 + (0.9 * random.NextDouble()), t1 = 57.45 + (1.1 * random.NextDouble());
+            // Most batches start from nothing; some from a sibling mould of a calibrated factory (a fine disc first).
+            bool fromSibling = batch % 4 == 0;
+            CdRulerRecord record = fromSibling
+                ? new(CdSpiralPlan.FineRound, t0 + ((random.NextDouble() - 0.5) * 0.04), t1 + ((random.NextDouble() - 0.5) * 0.04), Sectors, Sectors - 2)
+                : new(CdSpiralPlan.SearchRound, 25.05, 58.05, Sectors, Sectors - 2);
+            List<string> steps = [];
+            List<(int Round, CdPhotoMeasure Measure)> earlier = [];
+            int discs = 0, photos = 0;
+            bool done = false;
+            string? failure = null;
+            while (!done && failure is null)
+            {
+                discs++;
+                CdSpiralPlan plan;
+                try
+                {
+                    plan = new CdSpiralPlan(record);
+                }
+                catch (ArgumentException exception)
+                {
+                    failure = "disc " + discs + " cannot be drawn: " + exception.Message;
+                    break;
+                }
+                // The wizard's own decision (CdCalibrationLibrary.ApplyPhoto): the precise fine photos of the batch
+                // are combined; a nearly straight disc finishes, or asks for another photo while they are unsure.
+                CdPhotoDecision decision = default;
+                while (failure is null)
+                {
+                    CdPhotoResult? result = null;
+                    for (int attempt = 0; attempt < 3 && result is not { Success: true }; attempt++)
+                    {
+                        photos++;
+                        (CdPhotoImage photo, List<CdPhotoPoint> rim, string how) = RandomPhoto(plan, t0, t1, random, (batch * 100) + photos);
+                        CdPhotoAnalyzer.TraceTruth = (t0, t1);
+                        Action<string>? trace = CdPhotoAnalyzer.Trace;
+                        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_TRACE_SEED") == ((batch * 100) + photos).ToString(CultureInfo.InvariantCulture))
+                            CdPhotoAnalyzer.Trace = line => Console.WriteLine("   " + line);
+                        result = CdPhotoAnalyzer.AnalyzeBest(plan, photo, AutoRim(photo, rim));
+                        CdPhotoAnalyzer.Trace = trace;
+                        double left = CdPhotoAnalyzer.TwistBetween(result.InnerRadiusMm, result.OuterRadiusMm, t0, t1, Sectors);
+                        steps.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"  disc {discs} ({(plan.IsSearch ? "search" : "fine")}) photo {how}: {(result.Success ? "" : "FAILED ")}"
+                            + $"err {1000 * (result.InnerRadiusMm - t0):F1}/{1000 * (result.OuterRadiusMm - t1):F1} um, seen {result.MeasuredTwistDegrees:F0} deg, "
+                            + $"left {left:F1} deg, unc {result.UncertaintyDegrees:F0}, precise={result.PreciseFit} {(result.Success ? "" : result.Message)}"));
+                    }
+                    if (result is not { Success: true })
+                    {
+                        failure = $"disc {discs}: three photos could not be measured";
+                        break;
+                    }
+                    decision = CdPhotoCombination.Decide(record, result, earlier);
+                    if (!plan.IsSearch && result.PreciseFit)
+                        earlier.Add((record.Round, new CdPhotoMeasure(result.InnerRadiusMm, result.OuterRadiusMm, result.UncertaintyDegrees)));
+                    if (decision.PhotosCombined > 1 || decision.Step == CdPhotoStep.AnotherPhoto)
+                        steps.Add(string.Create(CultureInfo.InvariantCulture,
+                            $"    {decision.Step}: {decision.PhotosCombined} photos combined, unc {decision.UncertaintyDegrees:F0}, left "
+                            + $"{CdPhotoAnalyzer.TwistBetween(decision.InnerRadiusMm, decision.OuterRadiusMm, t0, t1, Sectors):F1} deg"));
+                    if (decision.Step != CdPhotoStep.AnotherPhoto) break;
+                }
+                if (failure is not null) break;
+                done = decision.Step == CdPhotoStep.Done;
+                int nextRound = decision.Step == CdPhotoStep.NextDisc ? record.Round + 1 : record.Round;
+                if (decision.Step == CdPhotoStep.NextDisc && nextRound - CdSpiralPlan.FineRound >= 4)
+                    failure = "four fine discs without settling";
+                record = record with
+                {
+                    Round = nextRound,
+                    InnerRadiusMm = decision.InnerRadiusMm,
+                    OuterRadiusMm = decision.OuterRadiusMm,
+                };
+            }
+
+            string summary;
+            if (failure is null)
+            {
+                (double twist, double radial) = FinalDisc(record.InnerRadiusMm, record.OuterRadiusMm, t0, t1);
+                summary = string.Create(CultureInfo.InvariantCulture,
+                    $"batch {batch,2} ({t0:F3}/{t1:F3}{(fromSibling ? ", sibling" : "")}): {discs} discs, {photos} photos, final drawing twisted {twist:F1} deg, radius off {1000 * radial:F1} um");
+                Require(twist <= 10, $"batch {batch}: the final drawing is twisted {twist:F1} degrees");
+                Require(radial <= 0.02, $"batch {batch}: the final drawing is {1000 * radial:F1} um off in radius");
+                Require(discs <= 4, $"batch {batch}: {discs} test discs");
+            }
+            else
+            {
+                summary = $"batch {batch,2}: NOT CALIBRATED ({failure})";
+                Require(false, $"batch {batch}: {failure}");
+            }
+            Reports.Add(summary);
+            Reports.AddRange(steps);
+            if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VERBOSE") is not null)
+            {
+                Console.WriteLine(summary);
+                foreach (string step in steps) Console.WriteLine(step);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Development aid (not in the default run): many photos of one fine disc, taken different ways, to see which
+    /// conditions move the measure. CDSTUDIO_PHOTO_VARY picks one condition to vary from a plain photo.
+    /// </summary>
+    private static void Precision()
+    {
+        (double t0, double t1) = (24.973, 57.971);
+        CdSpiralPlan plan = new(new CdRulerRecord(CdSpiralPlan.FineRound + 1, t0 + 0.0008, t1 - 0.0004, Sectors, Sectors - 2));
+        string vary = Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VARY") ?? "random";
+        string? one = Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_SEED");
+        int first = one is null ? 900 : int.Parse(one, CultureInfo.InvariantCulture);
+        int count = one is null ? int.Parse(Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_COUNT") ?? "10", CultureInfo.InvariantCulture) : 1;
+        for (int k = 0; k < count; k++)
+        {
+            int seed = first + k;
+            CdPhotoImage photo;
+            List<CdPhotoPoint> rim;
+            string how;
+            if (vary == "random")
+                (photo, rim, how) = RandomPhoto(plan, t0, t1, new Random(seed), seed);
+            else
+            {
+                PhotoConditions c = vary switch
+                {
+                    "plain" => new(seed, TiltDegrees: 0, Glare: 0.05),
+                    "size" => new(seed, Size: 1700 + (100 * k), TiltDegrees: 0, Glare: 0.05),
+                    "tilt" => new(seed, TiltDegrees: 1.2 * k, Glare: 0.05),
+                    "glare" => new(seed, TiltDegrees: 0, Glare: 0.03 * k),
+                    "contrast" => new(seed, TiltDegrees: 0, Glare: 0.05, Contrast: 0.03 + (0.005 * k)),
+                    "distance" => new(seed, TiltDegrees: 6, Glare: 0.05, DistanceMm: 150 + (20 * k)),
+                    _ => new(seed),
+                };
+                (photo, rim) = SyntheticPhoto.Take(plan, t0, t1, c);
+                how = string.Create(CultureInfo.InvariantCulture, $"{vary} #{k} size {c.Size} tilt {c.TiltDegrees:F1} glare {c.Glare:F2} contrast {c.Contrast:F3} dist {c.DistanceMm}");
+            }
+            CdPhotoAnalyzer.TraceTruth = (t0, t1);
+            if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_NOMASK") is not null) photo = photo.WithoutMask();
+            else Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"   masked {100 * photo.UnreliableFraction:F1} %"));
+            CdPhotoResult r = CdPhotoAnalyzer.AnalyzeBest(plan, photo, AutoRim(photo, rim));
+            double left = CdPhotoAnalyzer.TwistBetween(r.InnerRadiusMm, r.OuterRadiusMm, t0, t1, Sectors);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"{how}: err {1000 * (r.InnerRadiusMm - t0):F2}/{1000 * (r.OuterRadiusMm - t1):F2} um sum {1000 * (r.InnerRadiusMm - t0 + r.OuterRadiusMm - t1):F2} left {left:F1} rms {r.ResidualRms:F2} unc {r.UncertaintyDegrees:F1} precise={r.PreciseFit}"));
+        }
+    }
+
+    /// <summary>One phone photo of a test disc, taken some random way, and how it was taken.</summary>
+    private static (CdPhotoImage Photo, List<CdPhotoPoint> Rim, string How) RandomPhoto(CdSpiralPlan plan, double t0, double t1,
+        Random random, int seed)
+    {
+        PhotoConditions conditions = new(seed,
+            Size: 1700 + random.Next(900),
+            DiscFraction: 0.78 + (0.16 * random.NextDouble()),
+            Contrast: 0.03 + (0.05 * random.NextDouble()),
+            Noise: 0.01 + (0.02 * random.NextDouble()),
+            Glare: 0.05 + (0.25 * random.NextDouble()),
+            TiltDegrees: 12 * random.NextDouble(),
+            Mirror: random.NextDouble() < 0.2,
+            LighterBurn: random.NextDouble() < 0.2,
+            RimClickPixels: 1 + (3 * random.NextDouble()),
+            RimPoints: 6 + random.Next(5),
+            BlurPixels: 0.8 + (0.8 * random.NextDouble()),
+            DistanceMm: 150 + (150 * random.NextDouble()));
+        bool rainbow = random.NextDouble() < 0.5;
+        double strength = 0.2 + (0.25 * random.NextDouble());
+        (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, conditions);
+        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_NO_RAINBOW") is not null) rainbow = false;
+        if (rainbow) photo = SyntheticPhoto.WithRainbow(photo, seed, strength);
+        SaveForLooking(photo, $"batch-photo-{seed}");
+        string how = string.Create(CultureInfo.InvariantCulture,
+            $"#{seed} {conditions.Size}px fill {conditions.DiscFraction:F2} tilt {conditions.TiltDegrees:F0} contrast {conditions.Contrast:F3} noise {conditions.Noise:F3} blur {conditions.BlurPixels:F1} glare {conditions.Glare:F2}"
+            + $"{(conditions.Mirror ? " mirror" : "")}{(conditions.LighterBurn ? " lighter" : "")}{(rainbow ? " rainbow" : "")}");
+        return (photo, rim, how);
+    }
+
+    /// <summary>
+    /// The final disc: every byte is drawn where the calibrated geometry says (the picture is sampled there) and
+    /// lands where the batch's real track puts it. Returns how much a straight line from 26 to 57.5 mm turns
+    /// (degrees) and how far the picture moves in radius (mm), over the drawn ring.
+    /// </summary>
+    private static (double TwistDegrees, double RadialMm) FinalDisc(double r0, double r1, double t0, double t1)
+    {
+        CdDiscParameters drawn = new(r0, r1, Sectors, UsableSectors: Sectors - 2);
+        CdDiscParameters real = new(t0, t1, Sectors, UsableSectors: Sectors - 2);
+        double minTurn = double.MaxValue, maxTurn = double.MinValue, radial = 0;
+        for (int i = 0; i <= 2000; i++)
+        {
+            long position = (long)(drawn.GeometryBytes * (i / 2000.0));
+            (double rd, double ad) = drawn.PolarFromByte(position);
+            (double rt, double at) = real.PolarFromByte(position);
+            if (rt < 26 || rt > 57.5) continue;
+            double turn = at - ad;
+            minTurn = Math.Min(minTurn, turn);
+            maxTurn = Math.Max(maxTurn, turn);
+            radial = Math.Max(radial, Math.Abs(rt - rd));
+        }
+        return ((maxTurn - minTurn) * 180 / Math.PI, radial);
+    }
+
     /// <summary>The disc edge found alone lands where the disc really is, within a fraction of a pixel.</summary>
     private static void RimIsFoundAlone()
     {
@@ -377,6 +594,19 @@ internal static class CdPhotoCalibrationTests
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"   rim auto: found={found.Found} points={found.Points.Count} coverage={found.Coverage:F2} rms={found.RmsPixels:F2}px"));
         return found.Found ? found.Points : marked;
+    }
+
+    /// <summary>Saves the photo as PGM in CDSTUDIO_PHOTO_SAVE, when set, to look at it while developing.</summary>
+    private static void SaveForLooking(CdPhotoImage photo, string name)
+    {
+        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_SAVE") is { Length: > 0 } folder)
+        {
+            Directory.CreateDirectory(folder);
+            SyntheticPhoto.SavePgm(photo, Path.Combine(folder, name + ".pgm"));
+            if (photo.Unreliable is { } mask)
+                SyntheticPhoto.SavePgm(new CdPhotoImage(photo.Width, photo.Height, Array.ConvertAll(mask, m => m ? 1f : 0f)),
+                    Path.Combine(folder, name + "-mask.pgm"));
+        }
     }
 
     private static readonly List<string> Reports = [], Failures = [], Traces = [], Detail = [];

@@ -146,7 +146,7 @@ public sealed class CdCalibrationLibrary
     /// was this little twisted gives a final geometry; more twisted, one more fine disc checks the correction.
     /// In the simulations a precise fit lands within about a micrometre, some 10 degrees of twist.
     /// </summary>
-    public const double DoneTwistDegrees = 45;
+    public const double DoneTwistDegrees = CdPhotoCombination.DoneTwistDegrees;
 
     /// <summary>After this many fine discs without settling, something else is wrong (photo, batch).</summary>
     public const int MaxFineDiscs = 4;
@@ -221,7 +221,9 @@ public sealed class CdCalibrationLibrary
     /// <summary>
     /// Applies what the photo of the current test disc measured. A search disc leads to a fine disc; a fine disc
     /// that was only slightly twisted, and measured precisely, finishes the calibration; otherwise another fine
-    /// disc is drawn with the new numbers.
+    /// disc is drawn with the new numbers. Every precise photo of a fine disc of this batch measured the same
+    /// track: they are combined (<see cref="CdPhotoCombination"/>), so one photo with glare does not decide alone,
+    /// and when the photos are not sure enough yet the same disc asks for another photo instead of finishing.
     /// </summary>
     public CdCalibrationEntry ApplyPhoto(CdCalibrationEntry entry, CdPhotoResult result)
     {
@@ -230,17 +232,23 @@ public sealed class CdCalibrationLibrary
         if (!entry.IsPhoto || entry.Status != CdCalibrationStatus.InProgress)
             throw new InvalidOperationException("Este lote no tiene una calibración con fotos en curso.");
         if (!result.Success) throw new InvalidOperationException(result.Message);
-        bool done = !entry.IsSearchRound && result.PreciseFit && result.MeasuredTwistDegrees <= DoneTwistDegrees;
-        int nextRound = entry.Round + 1;
-        if (!done && nextRound - CdSpiralPlan.FineRound >= MaxFineDiscs)
+        List<(int, CdPhotoMeasure)> earlier = entry.History
+            .Where(r => r.Round > CdSpiralPlan.SearchRound && r.Precise)
+            .Select(r => (r.Round, new CdPhotoMeasure(r.MeasuredInnerRadiusMm, r.MeasuredOuterRadiusMm, r.UncertaintyDegrees)))
+            .ToList();
+        CdPhotoDecision decision = CdPhotoCombination.Decide(entry.RulerRecord, result, earlier);
+        bool done = decision.Step == CdPhotoStep.Done;
+        bool newDisc = decision.Step == CdPhotoStep.NextDisc;
+        int nextRound = newDisc ? entry.Round + 1 : entry.Round;
+        if (newDisc && nextRound - CdSpiralPlan.FineRound >= MaxFineDiscs)
             throw new InvalidOperationException(
                 $"Ya van {MaxFineDiscs} discos de ajuste sin que el dibujo quede derecho. Revisá que todos los discos sean del mismo "
                 + "lote (mismo código de anillo) y que las fotos estén bien de frente, o empezá la calibración de nuevo.");
-        CdRulerRecord next = new(done ? entry.Round : nextRound, result.InnerRadiusMm, result.OuterRadiusMm, entry.Sectors,
-            Math.Max(1, entry.Sectors - 2));
-        if (!done) _ = CreateDisc(next);
+        CdRulerRecord next = new(nextRound, decision.InnerRadiusMm, decision.OuterRadiusMm, entry.Sectors, Math.Max(1, entry.Sectors - 2));
+        if (newDisc) _ = CreateDisc(next);
         CdPhotoReading reading = new(entry.Round, entry.InnerRadiusMm, entry.OuterRadiusMm, result.InnerRadiusMm,
-            result.OuterRadiusMm, result.MeasuredTwistDegrees, result.UncertaintyDegrees, result.PreciseFit, DateTimeOffset.Now);
+            result.OuterRadiusMm, entry.IsSearchRound ? result.MeasuredTwistDegrees : decision.TwistDegrees, result.UncertaintyDegrees,
+            result.PreciseFit, DateTimeOffset.Now);
         CdCalibrationEntry updated = entry with
         {
             Status = done ? CdCalibrationStatus.Done : CdCalibrationStatus.InProgress,

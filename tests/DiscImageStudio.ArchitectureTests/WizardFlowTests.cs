@@ -101,6 +101,18 @@ internal static class WizardFlowTests
         try { library.ApplyPhoto(restarted, search with { Success = false, Message = "No se ve" }); }
         catch (InvalidOperationException) { refused = true; }
         Require(refused, "a failed photo is not applied");
+
+        // Photos are combined: an unsure photo of a nearly straight disc asks for another photo of the same disc
+        // (nothing new to burn), and the two together finish, leaning on the surer one.
+        entry = library.ApplyPhoto(restarted, search);
+        CdPhotoResult glary = new(true, 25.0722, 57.9478, "Medido.", false, 0.9, 0.9, 14, 400, true, 0.5);
+        entry = library.ApplyPhoto(entry, glary);
+        Require(entry is { Round: CdSpiralPlan.FineRound, InnerRadiusMm: 25.07, OuterRadiusMm: 57.95, Status: CdCalibrationStatus.InProgress, History.Count: 2 },
+            "an unsure photo asks for another photo of the same disc");
+        CdPhotoResult clear = new(true, 25.07113, 57.94861, "Medido.", false, 0.9, 0.9, 32, 20, true, 0.04);
+        entry = library.ApplyPhoto(entry, clear);
+        Require(entry.Status == CdCalibrationStatus.Done && entry.InnerRadiusMm > 25.07113 && entry.InnerRadiusMm - 25.07113 < 0.00001,
+            $"two photos of the same disc are combined, leaning on the surer one ({entry.InnerRadiusMm:F6})");
     }
 
     private static void WizardFlow(string folder)

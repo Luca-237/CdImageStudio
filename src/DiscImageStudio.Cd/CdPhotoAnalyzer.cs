@@ -50,9 +50,10 @@ public sealed class CdPhotoImage
 
     /// <summary>
     /// A colour photo (8-bit blue, green, red, alpha per pixel). The burn darkens the dye about evenly in the
-    /// three colours; the rainbow a CD throws back is strongly coloured, and a lamp or window shows as almost
-    /// pure white. Both are marked to be left out: pixels far more colourful than the disc usually is (the dye has
-    /// a colour of its own, so the limit is taken from the photo), and pixels with a colour at the top of its
+    /// three colours, so the brightness is their plain mean (a rainbow's hues weigh the same in it); the rainbow a
+    /// CD throws back is strongly coloured, and a lamp or window shows as almost pure white. Both are marked to be
+    /// left out, patch by patch: patches far more colourful than the disc usually is (the dye has a colour of its
+    /// own, so the limit is taken from the photo), and patches where many pixels have a colour at the top of its
     /// range. The marks are widened a little, since the edge of a reflection is not to be trusted either. When
     /// almost everything would be left out the colour test is dropped (an unusual dye) and only white is kept.
     /// </summary>
@@ -67,7 +68,7 @@ public sealed class CdPhotoImage
             {
                 int p = (y * stride) + (x * 4), i = (y * width) + x;
                 int b = bgra[p], g = bgra[p + 1], r = bgra[p + 2];
-                gray[i] = ((0.114f * b) + (0.587f * g) + (0.299f * r)) / 255f;
+                gray[i] = (b + g + r) / 765f;
                 int max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b));
                 chroma[i] = (max - min) / 255f;
                 white[i] = max >= 250;
@@ -77,6 +78,13 @@ public sealed class CdPhotoImage
 
     internal static bool[]? ReflectionMask(int width, int height, float[] gray, float[] chroma, bool[] white)
     {
+        // Decided by patches of about two millimetres, never pixel by pixel: the light and the dark parts of the
+        // drawing reach a colour or brightness limit at different points, and leaving out only one of them where a
+        // reflection fades would draw a half-moon of its own.
+        int half = Math.Max(4, Math.Min(width, height) / 150);
+        chroma = BoxMean(chroma, width, height, half);
+        float[] whiteShare = BoxMean(Array.ConvertAll(white, w => w ? 1f : 0f), width, height, half);
+        white = Array.ConvertAll(whiteShare, share => share > 0.25f);
         // Colour statistics of the lit part of the photo (the disc; the dark background says nothing).
         List<float> lit = [];
         for (int i = 0; i < gray.Length; i += 7)
@@ -134,6 +142,33 @@ public sealed class CdPhotoImage
         for (int i = 0; i < result.Length; i++) if (result[i]) marked++;
         return marked == 0 ? null : result;
     }
+
+    /// <summary>Mean over a (2 half + 1) square around every pixel (cut at the edges).</summary>
+    private static float[] BoxMean(float[] values, int width, int height, int half)
+    {
+        double[] sums = new double[(width + 1) * (height + 1)];
+        for (int y = 0; y < height; y++)
+        {
+            double row = 0;
+            for (int x = 0; x < width; x++)
+            {
+                row += values[(y * width) + x];
+                sums[((y + 1) * (width + 1)) + x + 1] = sums[(y * (width + 1)) + x + 1] + row;
+            }
+        }
+        float[] result = new float[values.Length];
+        Parallel.For(0, height, y =>
+        {
+            int y0 = Math.Max(0, y - half), y1 = Math.Min(height, y + half + 1);
+            for (int x = 0; x < width; x++)
+            {
+                int x0 = Math.Max(0, x - half), x1 = Math.Min(width, x + half + 1);
+                double sum = sums[(y1 * (width + 1)) + x1] - sums[(y0 * (width + 1)) + x1] - sums[(y1 * (width + 1)) + x0] + sums[(y0 * (width + 1)) + x0];
+                result[(y * width) + x] = (float)(sum / ((y1 - y0) * (x1 - x0)));
+            }
+        });
+        return result;
+    }
 }
 
 public readonly record struct CdPhotoPoint(double X, double Y);
@@ -168,6 +203,12 @@ public static partial class CdPhotoAnalyzer
 
     /// <summary>Development aid: the true track, so the trace can show the expected rate.</summary>
     internal static (double R0, double R1)? TraceTruth { get; set; }
+
+    /// <summary>Harmonics fitted around a radius whose circle has a gap (the drawing's edges are sharp).</summary>
+    private const int GapHarmonics = 6;
+
+    /// <summary>Tests: the pixel where the disc centre really is, to trace how far the measured one is.</summary>
+    internal static (double X, double Y)? TraceTruthCentre { get; set; }
     private const int AngleSteps = 4096;
 
     /// <summary>Exact perspective map (on) or the older shift of each band's centre (off, for comparison).</summary>
@@ -212,6 +253,11 @@ public static partial class CdPhotoAnalyzer
         (double U, double V) origin = perspective
             ? CentreCurve.MeasureOrigin(plan, photo, frame, end, centres.Origin)
             : centres.Origin;
+        if (Trace is { } traceCentre && TraceTruthCentre is { } truthCentre)
+        {
+            (double tu, double tv) = frame.FromPixel(truthCentre.X, truthCentre.Y);
+            traceCentre(FormattableString.Invariant($"true origin {tu:F3},{tv:F3}, used {origin.U:F3},{origin.V:F3}"));
+        }
         Harmonics h = Harmonics.Empty(start, end, step);
         for (double from = start; from < end; from += 0.5)
         {
@@ -223,8 +269,29 @@ public static partial class CdPhotoAnalyzer
         // harmonic that does not wind. The half-moon is measured between them.
         foreach ((double _, double seen) in guides)
             h.Mask((seen / scale) - GuideMaskMm, (seen / scale) + GuideMaskMm);
+        // On a search disc a guide circle sits only within about half a millimetre of where the plan put it, and
+        // on a faint or lighter burn the darkest circle there may be something else: the whole stretch is left
+        // out (two short stretches; the swirls are read from the rest).
+        if (plan.IsSearch)
+            foreach (double guide in plan.GuideRadii)
+                h.Mask(guide - SearchGuideReachMm, guide + SearchGuideReachMm);
 
         return plan.IsSearch ? AnalyzeSearch(plan, h) : AnalyzeFine(plan, h);
+    }
+
+    /// <summary>
+    /// What the program does with a photo: measured with the reflections left out and, when that does not give a
+    /// precise measure, with the whole photo too (a dye of an unusual colour could be taken for a reflection);
+    /// the better result is kept.
+    /// </summary>
+    public static CdPhotoResult AnalyzeBest(CdSpiralPlan plan, CdPhotoImage photo, IReadOnlyList<CdPhotoPoint> rim)
+    {
+        ArgumentNullException.ThrowIfNull(photo);
+        CdPhotoResult result = Analyze(plan, photo, rim);
+        if ((result.Success && result.PreciseFit) || photo.Unreliable is null) return result;
+        CdPhotoResult whole = Analyze(plan, photo.WithoutMask(), rim);
+        if (whole.Success && (whole.PreciseFit || !result.Success)) return whole;
+        return result;
     }
 
     /// <summary>
@@ -279,6 +346,9 @@ public static partial class CdPhotoAnalyzer
             foreach (RateSample s in samples)
                 trace(FormattableString.Invariant($"rate r={s.Radius:F3} meas={s.Rate:F3} w={s.Weight:F2} truth={(TraceTruth is { } t ? model.Predict(s.Radius, t.R0, t.R1) : double.NaN):F3}"));
         (double r0, double r1, double cost) = model.GridSearch(samples, MinInner, MaxInner, MinOuter, MaxOuter, 0.01);
+        if (Trace is { } traceCost && TraceTruth is { } truthCost)
+            traceCost(FormattableString.Invariant(
+                $"search grid: best {r0:F3}/{r1:F3} cost {cost:F1}; truth cost {model.CostAt(samples, truthCost.R0, truthCost.R1):F1}, nearest grid {model.CostAt(samples, Math.Round(truthCost.R0, 2), Math.Round(truthCost.R1, 2)):F1}"));
         (r0, r1, double rms, double[,] covariance) = model.Refine(samples, r0, r1);
         // Which way the swirl turns also says whether the photo is mirrored, and much more strongly than the
         // shape of the half-moon on a faint disc: the other reading is fitted too, and kept when it fits better.
@@ -329,6 +399,8 @@ public static partial class CdPhotoAnalyzer
         if (coverage >= 0.6 && model.FitRobust(phases, plan.Record.InnerRadiusMm, plan.Record.OuterRadiusMm) is { } fit
             && (fit.Rms < 0.35 || fit.Coherence >= 0.65))
         {
+            if (Trace is { } traceResiduals && TraceTruth is { } truth)
+                model.TraceResiduals(phases, truth.R0, truth.R1, fit.R0, fit.R1, traceResiduals);
             double uncertainty = TwistUncertainty(plan, fit.R0, fit.R1, fit.Covariance);
             return new CdPhotoResult(true, fit.R0, fit.R1, "Medido.", orientation.Mirrored, coverage, coverage,
                 Twist(plan, fit.R0, fit.R1), uncertainty, PreciseFit: true, fit.Rms);
@@ -644,6 +716,9 @@ public static partial class CdPhotoAnalyzer
     /// <summary>Half the width of the strip left out around each guide circle: the line plus the photo's blur.</summary>
     private const double GuideMaskMm = (CdSpiralPlan.GuideWidthMm / 2) + 0.12;
 
+    /// <summary>How far from its planned radius a guide circle can show on a search disc.</summary>
+    private const double SearchGuideReachMm = 0.85;
+
     /// <summary>
     /// Where the photo shows each guide circle, in millimetres of the rim frame. On a fine disc they sit where
     /// the guessed track puts them, within micrometres; on a search disc within about half a millimetre.
@@ -651,7 +726,7 @@ public static partial class CdPhotoAnalyzer
     private static List<(double Guide, double Seen)> FindGuides(CdSpiralPlan plan, CdPhotoImage photo, Frame frame,
         CentreCurve centres, double step)
     {
-        double reach = plan.IsSearch ? 0.85 : 0.3;
+        double reach = plan.IsSearch ? SearchGuideReachMm : 0.3;
         List<(double, double)> found = [];
         foreach (double guide in plan.GuideRadii)
         {
@@ -785,32 +860,52 @@ public static partial class CdPhotoAnalyzer
 
         /// <summary>
         /// Where the disc centre sits under the exact perspective map (<see cref="Frame.WithPerspective"/>): the
-        /// one point that makes all the circular edges sharp at once. Each edge counts relative to how sharp it
-        /// is from the start, so the hole does not outweigh the faint circles.
+        /// one point that makes the circular edges sharp at once. Each edge counts by how far its sharpness stands
+        /// above the photo's own noise there (<see cref="Sharpness"/>): on a faint or grainy photo the guide circles
+        /// barely show, and counted as equals of the hole they would let the noise move the centre.
         /// </summary>
         public static (double U, double V) MeasureOrigin(CdSpiralPlan plan, CdPhotoImage photo, Frame frame, double end,
             (double U, double V) start)
         {
             List<(double From, double To)> anchors = Anchors(plan, end);
             double step = 0.5 * frame.MillimetresPerPixel;
-            double[] Scores(double u, double v)
+            (double Signal, double Noise)[] Scores(double u, double v)
             {
                 Frame f = frame.WithPerspective(u, v);
-                double[] result = new double[anchors.Count];
+                (double, double)[] result = new (double, double)[anchors.Count];
                 Parallel.For(0, anchors.Count, i => result[i] = Sharpness(photo, f, anchors[i].From, anchors[i].To, step));
                 return result;
             }
-            double[] baseline = Scores(start.U, start.V);
-            double Total(double u, double v)
+            // The grain of one edge is read from a few dozen radii only, so it is taken once, as the median over
+            // the coarse grid, and held: a measure that could choose its own noise would choose the lucky spots.
+            const double coarseRange = 2.0, coarseGrid = 0.25;
+            int coarse = (int)Math.Round(coarseRange / coarseGrid);
+            List<(double U, double V, (double Signal, double Noise)[] Scores)> first = [];
+            for (int i = -coarse; i <= coarse; i++)
+                for (int j = -coarse; j <= coarse; j++)
+                    first.Add((start.U + (i * coarseGrid), start.V + (j * coarseGrid), Scores(start.U + (i * coarseGrid), start.V + (j * coarseGrid))));
+            double[] grain = new double[anchors.Count];
+            for (int a = 0; a < anchors.Count; a++)
             {
-                double[] s = Scores(u, v);
+                List<double> seen = first.Select(x => x.Scores[a].Noise).Where(x => x > 0).Order().ToList();
+                grain[a] = seen.Count == 0 ? 0 : seen[seen.Count / 2];
+            }
+            double Sum((double Signal, double Noise)[] scores)
+            {
                 double total = 0;
-                for (int i = 0; i < s.Length; i++) if (baseline[i] > 0) total += Math.Min(s[i] / baseline[i], 3.0);
+                for (int a = 0; a < scores.Length; a++)
+                    if (grain[a] > 0 && !double.IsNaN(scores[a].Signal)) total += (scores[a].Signal - grain[a]) / grain[a];
                 return total;
             }
+            double Total(double u, double v) => Sum(Scores(u, v));
             (double bu, double bv) = start;
-            double best = Total(bu, bv);
-            foreach ((double range, double grid) in new[] { (2.0, 0.25), (0.25, 0.05), (0.05, 0.0125) })
+            double best = double.NegativeInfinity;
+            foreach ((double u, double v, (double, double)[] scores) in first)
+            {
+                double score = Sum(scores);
+                if (score > best) (best, bu, bv) = (score, u, v);
+            }
+            foreach ((double range, double grid) in new[] { (0.25, 0.05), (0.05, 0.0125) })
             {
                 double cu = bu, cv = bv;
                 int steps = (int)Math.Round(range / grid);
@@ -822,19 +917,54 @@ public static partial class CdPhotoAnalyzer
                     }
             }
             Trace?.Invoke(FormattableString.Invariant($"perspective origin {bu:F3},{bv:F3} (from {start.U:F3},{start.V:F3})"));
+            if (Trace is { } t && TraceTruthCentre is { } tc)
+            {
+                (double tu, double tv) = frame.FromPixel(tc.X, tc.Y);
+                (double, double)[] atTruth = Scores(tu, tv), atBest = Scores(bu, bv);
+                for (int i = 0; i < anchors.Count; i++)
+                    t(FormattableString.Invariant($"  anchor {anchors[i].From:F2}-{anchors[i].To:F2}: truth {atTruth[i].Item1:G4}/{atTruth[i].Item2:G4} best {atBest[i].Item1:G4}/{atBest[i].Item2:G4}"));
+                t(FormattableString.Invariant($"  total truth {Total(tu, tv):F3} best {best:F3}"));
+            }
             return (bu, bv);
         }
 
-        private static double Sharpness(CdPhotoImage photo, Frame frame, double from, double to, double step)
+        /// <summary>
+        /// How sharp the circular edges between two radii are: the squared slope of the brightness averaged around
+        /// each radius (Signal), and what the photo's grain alone gives that sum (Noise), from the difference
+        /// between the even and the odd angles, which share every circular edge and none of the grain.
+        /// </summary>
+        private static (double Signal, double Noise) Sharpness(CdPhotoImage photo, Frame frame, double from, double to, double step)
         {
-            double[] profile = Profile(photo, frame, from, to, step, 720);
-            double total = 0;
-            for (int i = 1; i + 1 < profile.Length; i++)
+            const int angles = 720;
+            int count = (int)Math.Floor((to - from) / step) + 1;
+            double[] mean = new double[count], half = new double[count];
+            for (int i = 0; i < count; i++)
             {
-                double g = profile[i + 1] - profile[i - 1];
-                if (!double.IsNaN(g)) total += g * g;
+                double radius = from + (i * step);
+                double sumEven = 0, sumOdd = 0;
+                int even = 0, odd = 0;
+                for (int k = 0; k < angles; k++)
+                {
+                    double a = 2.0 * Math.PI * k / angles;
+                    (double x, double y) = frame.ToPixel(radius * Math.Cos(a), radius * Math.Sin(a));
+                    double value = photo.Sample(x, y);
+                    if (double.IsNaN(value)) continue;
+                    if ((k & 1) == 0) { sumEven += value; even++; }
+                    else { sumOdd += value; odd++; }
+                }
+                bool enough = even > angles / 4 && odd > angles / 4;
+                mean[i] = enough ? ((sumEven / even) + (sumOdd / odd)) / 2 : double.NaN;
+                half[i] = enough ? ((sumEven / even) - (sumOdd / odd)) / 2 : double.NaN;
             }
-            return total;
+            double signal = 0, noise = 0;
+            for (int i = 1; i + 1 < count; i++)
+            {
+                double g = mean[i + 1] - mean[i - 1], n = half[i + 1] - half[i - 1];
+                if (double.IsNaN(g) || double.IsNaN(n)) continue;
+                signal += g * g;
+                noise += n * n;
+            }
+            return (signal, noise);
         }
 
         private static CentreCurve Fit(List<(double Radius, double Du, double Dv, double Weight)> found)
@@ -1051,31 +1181,34 @@ public static partial class CdPhotoAnalyzer
                     return;
                 }
                 // Part of the circle is missing (out of the photo, or a reflection left out): the mean and the
-                // first two harmonics are fitted to what is there, so the gap does not leak into them.
+                // harmonics are fitted to what is there. The drawing is sharp-edged, so its higher harmonics are
+                // strong; fitted with the first two only, they would leak into them through the gap.
                 if (used < angles * 0.6) return;
-                double[,] m = new double[5, 6];
-                double[] basis = new double[5];
+                int size = 1 + (2 * GapHarmonics);
+                double[,] m = new double[size, size + 1];
+                double[] basis = new double[size];
                 for (int k = 0; k < angles; k++)
                 {
                     (double x, double y) = frame.ToPixel(radius * cos[k], radius * sin[k]);
                     double value = photo.Sample(x, y);
                     if (double.IsNaN(value)) continue;
-                    int k2 = (2 * k) % angles;
                     basis[0] = 1;
-                    basis[1] = cos[k];
-                    basis[2] = sin[k];
-                    basis[3] = cos[k2];
-                    basis[4] = sin[k2];
-                    for (int r = 0; r < 5; r++)
+                    for (int n = 1; n <= GapHarmonics; n++)
                     {
-                        for (int c = 0; c < 5; c++) m[r, c] += basis[r] * basis[c];
-                        m[r, 5] += basis[r] * value;
+                        int kn = (int)(((long)n * k) % angles);
+                        basis[(2 * n) - 1] = cos[kn];
+                        basis[2 * n] = sin[kn];
+                    }
+                    for (int r = 0; r < size; r++)
+                    {
+                        for (int c = 0; c < size; c++) m[r, c] += basis[r] * basis[c];
+                        m[r, size] += basis[r] * value;
                     }
                 }
                 double[] coefficients;
                 try
                 {
-                    coefficients = Solve(m, 5);
+                    coefficients = Solve(m, size);
                 }
                 catch (ArgumentException)
                 {
@@ -1118,6 +1251,12 @@ public static partial class CdPhotoAnalyzer
 
         private static double Squash(double rate) => Saturation * Math.Tanh(rate / Saturation);
 
+        /// <summary>
+        /// Past this residual a sample counts the same however wrong: a stretch the photo misreads (a ring edge
+        /// or reflection that does not wind) then cannot pull the grid search to a geometry of its own.
+        /// </summary>
+        private const double GridClip = 2.5;
+
         private double Fitted(double radius, double t0, double t1, double scale) => Squash(Predict(radius, t0, t1, scale));
 
         private double Cost(List<RateSample> samples, double t0, double t1, double scale, double clip)
@@ -1132,6 +1271,9 @@ public static partial class CdPhotoAnalyzer
             return cost;
         }
 
+        /// <summary>Tests: the grid's cost at one geometry.</summary>
+        public double CostAt(List<RateSample> samples, double t0, double t1) => Cost(samples, t0, t1, 1.0, GridClip);
+
         public (double R0, double R1, double Cost) GridSearch(List<RateSample> samples, double min0, double max0,
             double min1, double max1, double grid)
         {
@@ -1143,7 +1285,7 @@ public static partial class CdPhotoAnalyzer
                 best[i] = double.MaxValue;
                 for (int j = 0; j <= n1; j++)
                 {
-                    double cost = Cost(samples, min0 + (i * grid), min1 + (j * grid), 1.0, 4.0);
+                    double cost = Cost(samples, min0 + (i * grid), min1 + (j * grid), 1.0, GridClip);
                     if (cost < best[i])
                     {
                         best[i] = cost;
@@ -1233,7 +1375,9 @@ public static partial class CdPhotoAnalyzer
             PhaseFit? best = continuous;
             List<(double, double)> starts = [(t0, t1)];
             if (continuous is not null) starts.Add((continuous.R0, continuous.R1));
-            if (samples.Count >= 20) starts.Add(CoherenceSearch(samples, t0, t1, 0.06, 0.001));
+            // The first fine disc follows a search disc, which can leave it some tens of micrometres off.
+            double span = plan.Record.Round == CdSpiralPlan.FineRound ? 0.12 : 0.06;
+            if (samples.Count >= 20) starts.Add(CoherenceSearch(samples, t0, t1, span, 0.001));
             foreach ((double a, double b) in starts)
             {
                 PhaseFit? wrapped = Fit(samples, a, b, wrapped: true);
@@ -1328,6 +1472,20 @@ public static partial class CdPhotoAnalyzer
                 weight += s.Weight;
             }
             return weight > 0 ? sum.Magnitude / weight : 0;
+        }
+
+        /// <summary>Tests: the measured phase against the truth and against the fit, every half millimetre.</summary>
+        public void TraceResiduals(List<PhaseSample> samples, double t0, double t1, double f0, double f1, Action<string> trace)
+        {
+            double truthOffset = CircularOffset(samples, t0, t1), fitOffset = CircularOffset(samples, f0, f1);
+            double next = 0;
+            foreach (PhaseSample s in samples)
+            {
+                if (s.Radius < next) continue;
+                next = s.Radius + 0.5;
+                trace(FormattableString.Invariant(
+                    $"phase r={s.Radius:F2} w={s.Weight:F4} vs truth {Wrap(s.Phase - Predict(s.Radius, t0, t1) - truthOffset):F2} vs fit {Wrap(s.Phase - Predict(s.Radius, f0, f1) - fitOffset):F2}"));
+            }
         }
 
         private double CircularOffset(List<PhaseSample> samples, double t0, double t1)

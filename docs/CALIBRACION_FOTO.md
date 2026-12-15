@@ -18,7 +18,8 @@ varios discos. Las calibraciones hechas con los discos de anillos no se usan: el
 - **Lote ya calibrado:** ninguno.
 
 Si una foto sale mal, no hace falta grabar otro disco: «Deshacer la última foto» vuelve al mismo disco para
-cargar otra foto.
+cargar otra foto. Si la foto tiene mucho reflejo o poco contraste, el asistente mismo pide otra foto del mismo
+disco y las combina.
 
 ## Los discos de prueba
 
@@ -54,15 +55,22 @@ y tocá el borde en 6 a 10 lugares repartidos alrededor. Lo que se ve en rojo so
   más grande); desde su centro, en 360 direcciones, el borde es donde el brillo cae más, leído a fracción de
   píxel. Una elipse por esos puntos, descartando los que no coinciden (RANSAC), y una segunda búsqueda cerca de
   esa elipse. Si el borde no se ve en al menos la mitad de la vuelta, se marca a mano.
-- **Reflejos:** la foto se carga en color. El dye quemado oscurece parejo los tres colores; el arcoíris es muy
-  colorido y una lámpara satura a blanco. Se dejan afuera los píxeles mucho más coloridos que lo normal del
-  disco (el límite sale de la misma foto, porque cada dye tiene su color) y los saturados, con un margen de
-  3 píxeles. En cada radio, los armónicos se ajustan por mínimos cuadrados a la parte del círculo que queda.
+- **Reflejos:** la foto se carga en color y el brillo es el promedio de los tres colores (el dye quemado los
+  oscurece parejo). El arcoíris es muy colorido y una lámpara satura a blanco. Se dejan afuera las zonas mucho
+  más coloridas que lo normal del disco (el límite sale de la misma foto, porque cada dye tiene su color) y las
+  zonas con muchos píxeles saturados, con un margen de 3 píxeles. Se decide por zonas de unos 2 mm y no píxel
+  por píxel: en el borde de un reflejo, las partes claras del dibujo llegan al límite antes que las oscuras, y
+  sacar solo unas dibujaba una media luna falsa (en simulación, fotos con arcoíris salían hasta 80° giradas).
+  En cada radio con un hueco, el brillo se ajusta por mínimos cuadrados con hasta el sexto armónico: el dibujo
+  tiene bordes nítidos, y con solo dos armónicos los demás se filtraban por el hueco.
 - **Ubicación del disco:** una elipse por los puntos del borde da la escala y la inclinación. La perspectiva de
   una cámara inclinada, vista a través de esa elipse, es una transformación proyectiva que deja el borde como
   círculo; esas transformaciones quedan fijadas por dónde cae el centro del disco. Ese punto se busca haciendo
   más nítidos a la vez el agujero y los círculos guía, y con él cada círculo del disco se lee con su propio
-  centro, tamaño y forma exactos.
+  centro, tamaño y forma exactos. Cada borde pesa según cuánto sobresale su nitidez del grano de la foto (el
+  grano se mide comparando los ángulos pares con los impares, que comparten el borde pero no el ruido): en una
+  foto tenue los círculos guía casi no se ven, y contados igual que el agujero dejaban que el ruido moviera el
+  centro casi 1 mm.
 - **Disco de búsqueda:** de la foto se saca el primer armónico angular del brillo en cada radio. Su fase avanza
   con el radio tanto más rápido cuanto más lejos está la geometría supuesta de la real; la velocidad medida en
   cada radio se ajusta con el modelo de la pista (radio interior, radio exterior y escala de la foto), primero
@@ -74,11 +82,25 @@ y tocá el borde en 6 a 10 lugares repartidos alrededor. Lo que se ve en rojo so
   radios (cada 1 µm, ±60 µm alrededor de lo supuesto) que maximiza la coherencia |Σ w·e^{i(fase − modelo)}|, y
   después mínimos cuadrados desde ahí. La medida es precisa si esa coherencia es al menos 0,65. Si el disco estaba demasiado girado para
   eso, se usa la velocidad de giro como en el disco de búsqueda.
+- **Varias fotos juntas:** todos los discos de ajuste de un lote miden la misma pista, sea cual sea la
+  suposición con la que se dibujaron. Las fotos medidas con precisión se promedian, cada una según su
+  incertidumbre (1 / incertidumbre²); una foto que no coincide con las demás más de lo que su incertidumbre
+  permite queda afuera, empezando por la menos segura. Así una foto con mucho reflejo no decide sola.
 - **Fin:** un disco de ajuste medido con precisión que estaba girado menos de 45° entre el centro y el borde
-  termina la calibración con la corrección aplicada.
+  termina la calibración con la corrección aplicada (la combinación de todas sus fotos precisas). Si las fotos
+  juntas todavía no son seguras (incertidumbre mayor a 150°: en simulación, fotos así suelen errar entre 15° y
+  25°), el asistente pide otra foto del mismo disco, sin grabar otro, hasta 3 fotos por disco.
 
 Código: `src/DiscImageStudio.Cd/CdSpiralCalibration.cs` (discos), `CdPhotoAnalyzer.cs` (medición),
 `CdSpiralPreview.cs` (ejemplos del asistente). Pruebas con fotos simuladas (inclinación, reflejos, poco
 contraste, foto en espejo, puntos del borde imprecisos, arcoíris y lámpara en color, borde automático):
 `DiscImageStudio.ArchitectureTests --test-photo`. Por defecto las pruebas usan el borde automático;
-`CDSTUDIO_PHOTO_MARKED_RIM=1` usa los puntos marcados. Código del borde: `CdPhotoRimDetector.cs`.
+`CDSTUDIO_PHOTO_MARKED_RIM=1` usa los puntos marcados. Código del borde: `CdPhotoRimDetector.cs`; combinación
+de fotos: `CdPhotoCombination.cs`.
+
+La prueba «batches» simula lotes enteros como los recorre el asistente: un lote con radios de pista al azar en
+todo el rango de 80 minutos (uno de cada cuatro arranca desde un molde hermano), el disco de búsqueda, los
+discos de ajuste hasta que el dibujo sale derecho, y cada foto sacada de otra manera al azar (tamaño, cuánto
+ocupa el disco, inclinación, contraste, ruido, desenfoque, reflejo, espejo, grabado claro, arcoíris). Pasa si el
+disco final queda girado 10° o menos, con menos de 20 µm de error en el radio y en 4 discos o menos.
+`CDSTUDIO_PHOTO_BATCHES` (8 por defecto) y `CDSTUDIO_PHOTO_FIRST_BATCH` eligen cuáles.
