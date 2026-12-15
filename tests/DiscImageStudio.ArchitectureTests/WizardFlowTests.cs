@@ -144,9 +144,17 @@ internal static class WizardFlowTests
             (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, 
                 new PhotoConditions(40 + discs, Contrast: 0.15, Noise: 0.01));
             wizard.LoadPhoto(photo, Display(photo));
-            Require(wizard.ShowPhoto && !wizard.MeasurePhotoCommand.CanExecute(null), "the photo is shown and needs its edge marked");
-            foreach (CdPhotoPoint point in rim) wizard.AddRimPoint(point.X, point.Y);
-            Require(wizard.RimOutline.Count > 0 && wizard.MeasurePhotoCommand.CanExecute(null), "the marked edge is drawn");
+            wizard.RimSearch.GetAwaiter().GetResult();
+            Require(wizard.ShowPhoto && wizard.RimIsAuto && wizard.RimOutline.Count > 0 && wizard.MeasurePhotoCommand.CanExecute(null),
+                "the photo is shown with its edge found alone: " + wizard.StatusText);
+            if (discs % 2 == 0)
+            {
+                // The hand-marked path stays: drop the edge found alone and mark it.
+                wizard.MarkRimByHandCommand.Execute(null);
+                Require(!wizard.RimIsAuto && !wizard.MeasurePhotoCommand.CanExecute(null), "marking by hand starts from no points");
+                foreach (CdPhotoPoint point in rim) wizard.AddRimPoint(point.X, point.Y);
+                Require(wizard.RimOutline.Count > 0 && wizard.MeasurePhotoCommand.CanExecute(null), "the marked edge is drawn");
+            }
             wizard.MeasurePhotoCommand.ExecuteAsync(null).GetAwaiter().GetResult();
             Require(wizard.Calibration!.History.Count == discs, $"photo {discs} measured: " + wizard.StatusText);
         }
@@ -183,6 +191,11 @@ internal static class WizardFlowTests
         Require(!ReferenceEquals(before, wizard.Preview), "dragging redraws the preview");
         wizard.ZoomImageBy(100);
         Require(wizard.Scale == WizardViewModel.MaxScale, "the wheel size stops at the largest size");
+        wizard.SetImageScale(0.001);
+        Require(wizard.Scale == WizardViewModel.MinScale && WizardViewModel.MinScale <= 0.05,
+            "dragging a corner shrinks the picture down to a logo size");
+        Require(wizard.ImageCorners.Count == 4 && wizard.ImageCorners.All(c => Math.Abs(c.X - wizard.ImageCentre.X) < 0.05),
+            "the corners of a small picture sit next to its centre");
         wizard.CenterImageCommand.Execute(null);
         Require(wizard.OffsetX == 0 && wizard.OffsetY == 0, "the picture can be centred again");
         wizard.Scale = 1.2;
@@ -213,6 +226,7 @@ internal static class WizardFlowTests
             demo.BurnCalibrationDiscCommand.ExecuteAsync(null).GetAwaiter().GetResult();
             demo.UseDemoPhotoCommand.ExecuteAsync(null).GetAwaiter().GetResult();
             Require(demo.HasPhoto, "the example photo is loaded: " + demo.StatusText);
+            demo.RimSearch.GetAwaiter().GetResult();
             // The example photo is 1500 px for 128 mm: the disc edge (60 mm) is 703 px from the centre.
             for (int k = 0; k < 8; k++)
             {

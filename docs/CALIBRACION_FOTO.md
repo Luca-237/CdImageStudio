@@ -43,26 +43,42 @@ El asistente muestra al lado de cada paso cómo se ve el disco que vas a fotogra
 - Luz pareja y de costado. Sin flash, y sin que se refleje una lámpara o una ventana sobre el disco.
 - Pasá la foto a la PC sin recortarla ni editarla. Las fotos en espejo (cámara frontal) se detectan solas.
 
-En el programa: «Cargar foto del disco», tocá el borde de afuera del disco en 6 a 10 lugares repartidos
-alrededor (la línea verde tiene que seguir el borde), y «Medir la foto».
+En el programa: «Cargar foto del disco». El programa busca solo el borde de afuera del disco y lo dibuja en
+verde; si la línea sigue el borde, «Medir la foto». Si no lo sigue (sombra, dedo, fondo claro), «Marcar a mano»
+y tocá el borde en 6 a 10 lugares repartidos alrededor. Lo que se ve en rojo sobre la foto son reflejos
+(arcoíris o una lámpara): no se usan para medir. Si casi todo el disco sale rojo, sacá otra foto con otra luz.
 
 ## Cómo mide (resumen técnico)
 
-- **Ubicación del disco:** una elipse por los puntos del borde da la escala y la inclinación aproximadas. Una
-  cámara inclinada además corre el centro de cada círculo en proporción al cuadrado del radio; ese corrimiento
-  se mide con el agujero y los círculos guía (donde el promedio alrededor del círculo da el borde más nítido) y
-  se ajusta con una curva `c0 + k·r²`.
+- **Borde automático:** en una copia chica de la foto se separa el disco del fondo (umbral de Otsu, la región
+  más grande); desde su centro, en 360 direcciones, el borde es donde el brillo cae más, leído a fracción de
+  píxel. Una elipse por esos puntos, descartando los que no coinciden (RANSAC), y una segunda búsqueda cerca de
+  esa elipse. Si el borde no se ve en al menos la mitad de la vuelta, se marca a mano.
+- **Reflejos:** la foto se carga en color. El dye quemado oscurece parejo los tres colores; el arcoíris es muy
+  colorido y una lámpara satura a blanco. Se dejan afuera los píxeles mucho más coloridos que lo normal del
+  disco (el límite sale de la misma foto, porque cada dye tiene su color) y los saturados, con un margen de
+  3 píxeles. En cada radio, los armónicos se ajustan por mínimos cuadrados a la parte del círculo que queda.
+- **Ubicación del disco:** una elipse por los puntos del borde da la escala y la inclinación. La perspectiva de
+  una cámara inclinada, vista a través de esa elipse, es una transformación proyectiva que deja el borde como
+  círculo; esas transformaciones quedan fijadas por dónde cae el centro del disco. Ese punto se busca haciendo
+  más nítidos a la vez el agujero y los círculos guía, y con él cada círculo del disco se lee con su propio
+  centro, tamaño y forma exactos.
 - **Disco de búsqueda:** de la foto se saca el primer armónico angular del brillo en cada radio. Su fase avanza
   con el radio tanto más rápido cuanto más lejos está la geometría supuesta de la real; la velocidad medida en
   cada radio se ajusta con el modelo de la pista (radio interior, radio exterior y escala de la foto), primero
   con una búsqueda en grilla en todo el rango de los CD-R de 80 min y después por mínimos cuadrados.
 - **Disco de ajuste:** los círculos guía, que caen donde la geometría supuesta dice con pocos micrómetros de
   error, dan la escala exacta de la foto. Se invierte el signo de los anillos alternados, se suaviza, y la fase
-  desenrollada de centro a borde se ajusta con el modelo de la pista. Si el disco estaba demasiado girado para
+  de centro a borde se ajusta con el modelo de la pista. Donde el dibujo se ve tenue la fase puede saltar una
+  vuelta entera; por eso el ajuste la compara con el modelo solo módulo una vuelta: primero una grilla de
+  radios (cada 1 µm, ±60 µm alrededor de lo supuesto) que maximiza la coherencia |Σ w·e^{i(fase − modelo)}|, y
+  después mínimos cuadrados desde ahí. La medida es precisa si esa coherencia es al menos 0,65. Si el disco estaba demasiado girado para
   eso, se usa la velocidad de giro como en el disco de búsqueda.
 - **Fin:** un disco de ajuste medido con precisión que estaba girado menos de 45° entre el centro y el borde
   termina la calibración con la corrección aplicada.
 
 Código: `src/DiscImageStudio.Cd/CdSpiralCalibration.cs` (discos), `CdPhotoAnalyzer.cs` (medición),
 `CdSpiralPreview.cs` (ejemplos del asistente). Pruebas con fotos simuladas (inclinación, reflejos, poco
-contraste, foto en espejo, puntos del borde imprecisos): `DiscImageStudio.ArchitectureTests --test-photo`.
+contraste, foto en espejo, puntos del borde imprecisos, arcoíris y lámpara en color, borde automático):
+`DiscImageStudio.ArchitectureTests --test-photo`. Por defecto las pruebas usan el borde automático;
+`CDSTUDIO_PHOTO_MARKED_RIM=1` usa los puntos marcados. Código del borde: `CdPhotoRimDetector.cs`.

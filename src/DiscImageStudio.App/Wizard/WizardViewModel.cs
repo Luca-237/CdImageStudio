@@ -99,7 +99,7 @@ public sealed partial class WizardViewModel : ObservableObject
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(NextCommand), nameof(BackCommand), nameof(DetectDiscCommand),
         nameof(BurnCalibrationDiscCommand), nameof(MeasurePhotoCommand), nameof(BurnCommand), nameof(UseDemoPhotoCommand),
-        nameof(ConfirmRingCodeCommand), nameof(UndoPhotoCommand), nameof(RestartCalibrationCommand))]
+        nameof(ConfirmRingCodeCommand), nameof(UndoPhotoCommand), nameof(RestartCalibrationCommand), nameof(FindRimCommand))]
     private bool _isBusy;
 
     [ObservableProperty] private string _statusText = "Poné un CD-R virgen en la grabadora y tocá «Detectar disco».";
@@ -159,6 +159,16 @@ public sealed partial class WizardViewModel : ObservableObject
     [ObservableProperty] private IReadOnlyList<CdPhotoPoint> _rimOutline = [];
 
     [ObservableProperty] private string _rimText = string.Empty;
+
+    /// <summary>The edge points were found by the program (not marked by hand).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsRimManual))]
+    private bool _rimIsAuto;
+
+    public bool IsRimManual => !RimIsAuto;
+
+    /// <summary>Red over the parts of the photo left out of the measurement (reflections, rainbow).</summary>
+    [ObservableProperty] private BitmapSource? _photoMask;
 
     // Examples next to the calibration step.
     [ObservableProperty] private BitmapSource? _exampleFirst;
@@ -225,7 +235,12 @@ public sealed partial class WizardViewModel : ObservableObject
     }
     partial void OnDataFolderChanged(string value) => RefreshDataPlan();
     partial void OnFilesAtOuterRingChanged(bool value) => RefreshDataPlan();
-    partial void OnScaleChanged(double value) => RecomposeAndPreview();
+    partial void OnScaleChanged(double value)
+    {
+        OnPropertyChanged(nameof(ScaleSlider));
+        OnPropertyChanged(nameof(ScaleText));
+        RecomposeAndPreview();
+    }
     partial void OnRotationChanged(double value) => RecomposeAndPreview();
     partial void OnBrightnessChanged(double value) => RefreshPreview();
     partial void OnCalibrationChanged(CdCalibrationEntry? oldValue, CdCalibrationEntry? newValue)
@@ -387,7 +402,7 @@ public sealed partial class WizardViewModel : ObservableObject
             BitmapDecoder decoder = BitmapDecoder.Create(new Uri(path), BitmapCreateOptions.PreservePixelFormat,
                 BitmapCacheOption.OnLoad);
             BitmapSource frame = decoder.Frames[0];
-            LoadPhoto(ToGray(frame), frame);
+            LoadPhoto(ToPhoto(frame), frame);
         }
         catch (Exception exception) when (exception is IOException or NotSupportedException or FileFormatException
             or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
@@ -405,7 +420,60 @@ public sealed partial class WizardViewModel : ObservableObject
         }
         _photoData = data;
         RimPoints.Clear();
+        RimIsAuto = false;
         Photo = display;
+        PhotoMask = MaskOverlay(data);
+        UpdateRim();
+        RimSearch = FindRimAsync();
+    }
+
+    /// <summary>The search for the disc edge started by the last photo (finished when there is none).</summary>
+    internal Task RimSearch { get; private set; } = Task.CompletedTask;
+
+    /// <summary>Counts the user's own changes to the edge points, so a search that ends later does not undo them.</summary>
+    private int _rimEdits;
+
+    /// <summary>Looks for the disc edge alone; when it is not clear, the user marks it by hand.</summary>
+    private async Task FindRimAsync()
+    {
+        CdPhotoImage? data = _photoData;
+        if (data is null) return;
+        IsBusy = true;
+        StatusText = "Buscando el borde del disco…";
+        int edits = _rimEdits;
+        try
+        {
+            CdRimDetection found = await Task.Run(() => CdPhotoAnalyzer.DetectRim(data));
+            if (!ReferenceEquals(data, _photoData) || edits != _rimEdits) return;
+            RimPoints.Clear();
+            if (found.Points.Count >= 5)
+                foreach (CdPhotoPoint point in found.Points) RimPoints.Add(point);
+            RimIsAuto = RimPoints.Count > 0;
+            UpdateRim();
+            string reflections = data.UnreliableFraction >= 0.005
+                ? string.Create(CultureInfo.CurrentCulture,
+                    $" Lo rojo ({data.UnreliableFraction:P0} de la foto) son reflejos que no se usan para medir.")
+                : string.Empty;
+            StatusText = found.Message + reflections;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanFindRim))]
+    private Task FindRim() => FindRimAsync();
+
+    private bool CanFindRim() => !IsBusy && _photoData is not null;
+
+    /// <summary>Drops the edge the program found, to mark it by hand.</summary>
+    [RelayCommand]
+    private void MarkRimByHand()
+    {
+        _rimEdits++;
+        RimPoints.Clear();
+        RimIsAuto = false;
         UpdateRim();
         StatusText = "Marcá el borde de afuera del disco: tocá sobre el borde en 6 a 10 lugares repartidos alrededor.";
     }
@@ -413,14 +481,22 @@ public sealed partial class WizardViewModel : ObservableObject
     public void AddRimPoint(double x, double y)
     {
         if (_photoData is null || x < 0 || y < 0 || x >= _photoData.Width || y >= _photoData.Height) return;
+        _rimEdits++;
+        if (RimIsAuto)
+        {
+            // A touch on the photo means the edge found alone is not right: start marking by hand.
+            RimPoints.Clear();
+            RimIsAuto = false;
+        }
         RimPoints.Add(new CdPhotoPoint(x, y));
         UpdateRim();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanRemoveLastRimPoint))]
     private void RemoveLastRimPoint()
     {
         if (RimPoints.Count == 0) return;
+        _rimEdits++;
         RimPoints.RemoveAt(RimPoints.Count - 1);
         UpdateRim();
     }
@@ -430,14 +506,19 @@ public sealed partial class WizardViewModel : ObservableObject
     {
         _photoData = null;
         RimPoints.Clear();
+        RimIsAuto = false;
         Photo = null;
+        PhotoMask = null;
         UpdateRim();
     }
 
     private void UpdateRim()
     {
         RimOutline = RimPoints.Count >= 5 ? CdPhotoAnalyzer.RimOutline(RimPoints.ToList()) : [];
-        RimText = RimPoints.Count switch
+        RimText = RimIsAuto
+            ? "El programa encontró el borde solo (línea verde). Si sigue el borde del disco, tocá «Medir la foto». "
+              + "Si no, tocá «Marcar a mano» (o tocá directamente sobre el borde en la foto) y marcalo en 6 a 10 lugares."
+            : RimPoints.Count switch
         {
             0 => "Tocá el borde de afuera del disco, en la foto, en 6 a 10 lugares repartidos alrededor.",
             < 5 => $"Puntos marcados: {RimPoints.Count}. Faltan {5 - RimPoints.Count} como mínimo.",
@@ -445,6 +526,7 @@ public sealed partial class WizardViewModel : ObservableObject
                 + "borrá el último punto y marcalo mejor. Después tocá «Medir la foto».",
         };
         MeasurePhotoCommand.NotifyCanExecuteChanged();
+        RemoveLastRimPointCommand.NotifyCanExecuteChanged();
     }
 
     [RelayCommand(CanExecute = nameof(CanMeasurePhoto))]
@@ -458,7 +540,7 @@ public sealed partial class WizardViewModel : ObservableObject
         try
         {
             CdSpiralPlan plan = (CdSpiralPlan)CdCalibrationLibrary.CreateDisc(entry.RulerRecord);
-            CdPhotoResult result = await Task.Run(() => CdPhotoAnalyzer.Analyze(plan, data, rim));
+            CdPhotoResult result = await Task.Run(() => Measure(plan, data, rim));
             if (!result.Success)
             {
                 StatusText = result.Message;
@@ -499,18 +581,18 @@ public sealed partial class WizardViewModel : ObservableObject
                 DemoDrive.TrueOuterRadiusMm, size, supersample: 2, halfWidthMm: 64, background: 25));
             BitmapSource display = BitmapSource.Create(size, size, 96, 96, PixelFormats.Gray8, null, pixels, size);
             display.Freeze();
+            // The edge search that follows takes the busy flag itself.
+            IsBusy = false;
             LoadPhoto(new CdPhotoImage(size, size, Array.ConvertAll(pixels, value => value / 255f)), display);
-            StatusText = "Foto de ejemplo cargada. Tocá el borde de afuera del disco en 6 a 10 lugares y después «Medir la foto».";
         }
         catch (InvalidOperationException exception)
         {
+            IsBusy = false;
             StatusText = exception.Message;
         }
-        finally
-        {
-            IsBusy = false;
-        }
     }
+
+    private bool CanRemoveLastRimPoint() => !RimIsAuto && RimPoints.Count > 0;
 
     private bool CanUseDemoPhoto() => IsDemo && !IsBusy && NeedsCalibration;
 
@@ -625,6 +707,54 @@ public sealed partial class WizardViewModel : ObservableObject
         return bitmap;
     }
 
+    /// <summary>
+    /// Measures with the reflections left out; when that does not give a precise measure, the whole photo is
+    /// tried too (a dye of an unusual colour could be taken for a reflection) and the better result is kept.
+    /// </summary>
+    internal static CdPhotoResult Measure(CdSpiralPlan plan, CdPhotoImage data, IReadOnlyList<CdPhotoPoint> rim)
+    {
+        CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, data, rim);
+        if ((result.Success && result.PreciseFit) || data.Unreliable is null) return result;
+        CdPhotoResult whole = CdPhotoAnalyzer.Analyze(plan, data.WithoutMask(), rim);
+        if (whole.Success && (whole.PreciseFit || !result.Success)) return whole;
+        return result;
+    }
+
+    /// <summary>Colour photo with the reflections marked (see <see cref="CdPhotoImage.FromBgra"/>).</summary>
+    internal static CdPhotoImage ToPhoto(BitmapSource source)
+    {
+        FormatConvertedBitmap converted = new(source, PixelFormats.Bgra32, null, 0);
+        int width = converted.PixelWidth, height = converted.PixelHeight, stride = width * 4;
+        byte[] pixels = new byte[stride * height];
+        converted.CopyPixels(pixels, stride, 0);
+        return CdPhotoImage.FromBgra(width, height, pixels, stride);
+    }
+
+    /// <summary>A small red-on-transparent picture of the pixels left out, stretched over the photo.</summary>
+    private static BitmapSource? MaskOverlay(CdPhotoImage photo)
+    {
+        if (photo.Unreliable is not { } mask) return null;
+        int factor = Math.Max(1, Math.Max(photo.Width, photo.Height) / 700);
+        int width = photo.Width / factor, height = photo.Height / factor;
+        byte[] pixels = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                int marked = 0;
+                for (int j = 0; j < factor; j++)
+                    for (int i = 0; i < factor; i++)
+                        if (mask[(((y * factor) + j) * photo.Width) + (x * factor) + i]) marked++;
+                if (marked == 0) continue;
+                int p = ((y * width) + x) * 4;
+                byte alpha = (byte)(150 * marked / (factor * factor));
+                pixels[p + 2] = alpha; // premultiplied red
+                pixels[p + 3] = alpha;
+            }
+        BitmapSource overlay = BitmapSource.Create(width, height, 96, 96, PixelFormats.Pbgra32, null, pixels, width * 4);
+        overlay.Freeze();
+        return overlay;
+    }
+
     /// <summary>Brightness 0..1 of a photo.</summary>
     internal static CdPhotoImage ToGray(BitmapSource source)
     {
@@ -721,7 +851,53 @@ public sealed partial class WizardViewModel : ObservableObject
         if (CanMoveImage) Scale = Math.Clamp(Scale * factor, MinScale, MaxScale);
     }
 
-    public const double MinScale = 0.4, MaxScale = 2.5, MaxOffset = 0.6;
+    /// <summary>Sets the size, as when a corner of the picture is dragged on the preview.</summary>
+    public void SetImageScale(double scale)
+    {
+        if (CanMoveImage) Scale = Math.Clamp(scale, MinScale, MaxScale);
+    }
+
+    /// <summary>
+    /// Down to 4 % of the disc width (about 5 mm): small enough for a logo in the free ring next to the files.
+    /// </summary>
+    public const double MinScale = 0.04, MaxScale = 2.5, MaxOffset = 0.6;
+
+    /// <summary>The size slider works on a logarithmic scale, so small sizes are as easy to set as large ones.</summary>
+    public double ScaleSlider
+    {
+        get => Math.Log(Scale);
+        set => Scale = Math.Clamp(Math.Exp(value), MinScale, MaxScale);
+    }
+
+    public double MinScaleSlider => Math.Log(MinScale);
+
+    public double MaxScaleSlider => Math.Log(MaxScale);
+
+    /// <summary>Size of the picture's short side, in millimetres on the disc and as a share of the disc width.</summary>
+    public string ScaleText => string.Create(CultureInfo.CurrentCulture,
+        $"Tamaño: {Scale * 2 * CdDiscParameters.StandardImageOuterRadiusMm:N0} mm ({Scale:P0} del ancho del disco)");
+
+    /// <summary>Centre of the picture on the preview, from 0 to 1 across.</summary>
+    public Point ImageCentre => new(0.5 + OffsetX, 0.5 + OffsetY);
+
+    /// <summary>Corners of the picture on the preview, from 0 to 1 across (empty without a picture).</summary>
+    public IReadOnlyList<Point> ImageCorners
+    {
+        get
+        {
+            if (_picture is null) return [];
+            // As WizardArtwork.Compose places it: the short side covers the disc at scale 1, turned about its centre.
+            double shortSide = Math.Min(_picture.PixelWidth, (double)_picture.PixelHeight);
+            double halfWidth = _picture.PixelWidth / shortSide * Scale / 2, halfHeight = _picture.PixelHeight / shortSide * Scale / 2;
+            double angle = Rotation * Math.PI / 180, cos = Math.Cos(angle), sin = Math.Sin(angle);
+            Point centre = ImageCentre;
+            return [.. new[] { (-1, -1), (1, -1), (1, 1), (-1, 1) }.Select(c =>
+            {
+                double x = c.Item1 * halfWidth, y = c.Item2 * halfHeight;
+                return new Point(centre.X + (x * cos) - (y * sin), centre.Y + (x * sin) + (y * cos));
+            })];
+        }
+    }
 
     [RelayCommand]
     private void CenterImage()

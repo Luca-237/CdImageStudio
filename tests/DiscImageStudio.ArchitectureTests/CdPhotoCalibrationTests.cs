@@ -145,6 +145,50 @@ internal static class SyntheticPhoto
         return result;
     }
 
+    /// <summary>
+    /// The same photo in colour, with what a real CD-R throws back under a ceiling lamp: the dye's own tint, a
+    /// rainbow fan (colours that change with the radius, in a sector of the disc) and a lamp burnt out to white.
+    /// The colours go through the same conversion as a loaded photo.
+    /// </summary>
+    public static CdPhotoImage WithRainbow(CdPhotoImage photo, int seed, double strength = 0.35)
+    {
+        Random random = new(seed * 17 + 3);
+        int w = photo.Width, h = photo.Height;
+        double cx = w / 2.0, cy = h / 2.0, size = Math.Min(w, h);
+        double fan = random.NextDouble() * 2 * Math.PI, fanWidth = 0.45;
+        double lampX = w * (0.3 + 0.4 * random.NextDouble()), lampY = h * (0.3 + 0.4 * random.NextDouble());
+        byte[] bgra = new byte[w * h * 4];
+        Parallel.For(0, h, y =>
+        {
+            for (int x = 0; x < w; x++)
+            {
+                double g = photo.Gray[(y * w) + x];
+                // Dye tint: a little green-blue.
+                double r = g * 0.93, gg = g * 1.02, b = g * 1.06;
+                double dx = x - cx, dy = y - cy, radius = Math.Sqrt((dx * dx) + (dy * dy)) / size;
+                double angle = Math.Atan2(dy, dx);
+                double off = Math.IEEERemainder(angle - fan, 2 * Math.PI);
+                if (radius > 0.12 && radius < 0.47)
+                {
+                    double weight = strength * Math.Exp(-(off * off) / (2 * fanWidth * fanWidth / 4));
+                    double hue = (radius * 9) + (off * 2);
+                    r += weight * (0.5 + 0.5 * Math.Cos(2 * Math.PI * hue));
+                    gg += weight * (0.5 + 0.5 * Math.Cos(2 * Math.PI * (hue - 1.0 / 3)));
+                    b += weight * (0.5 + 0.5 * Math.Cos(2 * Math.PI * (hue - 2.0 / 3)));
+                }
+                double lx = x - lampX, ly = y - lampY;
+                double lamp = 1.6 * Math.Exp(-((lx * lx) + (ly * ly)) / (2 * Math.Pow(0.025 * size, 2)));
+                r += lamp; gg += lamp; b += lamp;
+                int p = ((y * w) + x) * 4;
+                bgra[p] = (byte)Math.Clamp(b * 255, 0, 255);
+                bgra[p + 1] = (byte)Math.Clamp(gg * 255, 0, 255);
+                bgra[p + 2] = (byte)Math.Clamp(r * 255, 0, 255);
+                bgra[p + 3] = 255;
+            }
+        });
+        return CdPhotoImage.FromBgra(w, h, bgra, w * 4);
+    }
+
     /// <summary>Saves the photo as an 8-bit PGM, for looking at it while developing.</summary>
     public static void SavePgm(CdPhotoImage photo, string path)
     {
@@ -169,10 +213,12 @@ internal static class CdPhotoCalibrationTests
             };
         if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_TRACE") is not null)
             CdPhotoAnalyzer.Trace = line => { if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_RATES") is not null || !line.StartsWith("rate r=", StringComparison.Ordinal)) Console.WriteLine("   " + line); };
-        string only = Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_ONLY") ?? "search fine chain";
+        string only = Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_ONLY") ?? "search fine chain rainbow rim";
         if (only.Contains("search")) SearchFindsTheBatch();
         if (only.Contains("fine")) FineStraightensTheDrawing();
         if (only.Contains("chain")) ChainFromNothing();
+        if (only.Contains("rainbow")) RainbowIsLeftOut();
+        if (only.Contains("rim")) RimIsFoundAlone();
         GitHubAnnotations.Notice("Fotos simuladas:\n" + string.Join("\n", Reports));
         GitHubAnnotations.Notice("Detalle de seed 1 y 11:\n" + string.Join("\n", Detail));
         if (Failures.Count > 0)
@@ -201,7 +247,7 @@ internal static class CdPhotoCalibrationTests
         {
             (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, conditions);
             CdPhotoAnalyzer.TraceTruth = (t0, t1);
-            CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, rim);
+            CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, AutoRim(photo, rim));
             double left = CdPhotoAnalyzer.TwistBetween(result.InnerRadiusMm, result.OuterRadiusMm, t0, t1, Sectors);
             Report("search", t0, t1, conditions, result, left);
             Require(result.Success, $"search {conditions.Seed}: {result.Message}");
@@ -221,6 +267,8 @@ internal static class CdPhotoCalibrationTests
             (25.2767, 58.2833, -0.010, 0.008, new PhotoConditions(12, Mirror: true, Contrast: 0.03)),
             (24.8378, 58.0209, 0.002, 0.003, new PhotoConditions(13, Glare: 0.3, LighterBurn: true)),
             (25.1394, 58.0972, 0.015, 0.012, new PhotoConditions(14, TiltDegrees: 12, RimPoints: 5)),
+            (25.1394, 58.0972, 0.015, 0.012, new PhotoConditions(14, TiltDegrees: 12, RimPoints: 60, RimClickPixels: 0.3)),
+            (25.1394, 58.0972, 0.015, 0.012, new PhotoConditions(14, TiltDegrees: 3, RimPoints: 5)),
             // As far off as a search disc can leave it.
             (24.9300, 57.8100, -0.030, 0.040, new PhotoConditions(15)),
             (25.4100, 58.3500, 0.035, -0.035, new PhotoConditions(16, Contrast: 0.035, Mirror: true)),
@@ -229,7 +277,8 @@ internal static class CdPhotoCalibrationTests
         {
             CdSpiralPlan plan = new(new CdRulerRecord(CdSpiralPlan.FineRound, t0 + e0, t1 + e1, Sectors, Sectors - 2));
             (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, conditions);
-            CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, rim);
+            CdPhotoAnalyzer.TraceTruth = (t0, t1);
+            CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, AutoRim(photo, rim));
             double left = CdPhotoAnalyzer.TwistBetween(result.InnerRadiusMm, result.OuterRadiusMm, t0, t1, Sectors);
             Report("fine", t0, t1, conditions, result, left);
             Require(result.Success && result.PreciseFit, $"fine {conditions.Seed}: {result.Message}");
@@ -248,7 +297,7 @@ internal static class CdPhotoCalibrationTests
             CdSpiralPlan plan = new(record);
             PhotoConditions conditions = new(100 + disc, Contrast: 0.035);
             (CdPhotoImage photo, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, conditions);
-            CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, rim);
+            CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, AutoRim(photo, rim));
             double left = CdPhotoAnalyzer.TwistBetween(result.InnerRadiusMm, result.OuterRadiusMm, t0, t1, Sectors);
             Report($"chain {disc}", t0, t1, conditions, result, left);
             Require(result.Success, $"chain disc {disc}: {result.Message}");
@@ -256,6 +305,78 @@ internal static class CdPhotoCalibrationTests
                 OuterRadiusMm = result.OuterRadiusMm };
             if (disc >= 2) Require(left < 15.0, $"chain disc {disc}: twist left {left:F1} degrees");
         }
+    }
+
+    /// <summary>
+    /// Fine discs photographed in colour with a rainbow fan and a lamp: with the colourful and white pixels left
+    /// out the measure stays precise.
+    /// </summary>
+    private static void RainbowIsLeftOut()
+    {
+        (double, double, double, double, PhotoConditions)[] cases =
+        [
+            (24.9216, 57.8389, 0.004, -0.006, new PhotoConditions(21, Glare: 0.05)),
+            (25.2767, 58.2833, -0.010, 0.008, new PhotoConditions(22, Glare: 0.05, Mirror: true)),
+            (24.8378, 58.0209, 0.002, 0.003, new PhotoConditions(23, Glare: 0.05, TiltDegrees: 9)),
+        ];
+        foreach ((double t0, double t1, double e0, double e1, PhotoConditions conditions) in cases)
+        {
+            CdSpiralPlan plan = new(new CdRulerRecord(CdSpiralPlan.FineRound, t0 + e0, t1 + e1, Sectors, Sectors - 2));
+            (CdPhotoImage gray, List<CdPhotoPoint> rim) = SyntheticPhoto.Take(plan, t0, t1, conditions);
+            CdPhotoImage photo = SyntheticPhoto.WithRainbow(gray, conditions.Seed);
+            CdPhotoAnalyzer.TraceTruth = (t0, t1);
+            if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VERBOSE") is not null)
+            {
+                CdPhotoResult unmasked = CdPhotoAnalyzer.Analyze(plan, photo.WithoutMask(), rim);
+                double unmaskedLeft = CdPhotoAnalyzer.TwistBetween(unmasked.InnerRadiusMm, unmasked.OuterRadiusMm, t0, t1, Sectors);
+                Report("no mask", t0, t1, conditions, unmasked, unmaskedLeft);
+            }
+            CdPhotoResult result = CdPhotoAnalyzer.Analyze(plan, photo, AutoRim(photo, rim));
+            double left = CdPhotoAnalyzer.TwistBetween(result.InnerRadiusMm, result.OuterRadiusMm, t0, t1, Sectors);
+            Report(string.Create(CultureInfo.InvariantCulture, $"rainbow {photo.UnreliableFraction:P0}"), t0, t1, conditions, result, left);
+            Require(result.Success && result.PreciseFit, $"rainbow {conditions.Seed}: {result.Message}");
+            Require(left < 30.0, $"rainbow {conditions.Seed}: twist left {left:F1} degrees");
+        }
+    }
+
+    /// <summary>The disc edge found alone lands where the disc really is, within a fraction of a pixel.</summary>
+    private static void RimIsFoundAlone()
+    {
+        CdSpiralPlan plan = new(new CdRulerRecord(CdSpiralPlan.FineRound, 24.93, 57.83, Sectors, Sectors - 2));
+        PhotoConditions[] cases =
+        [
+            new(31), new(32, TiltDegrees: 12, Mirror: true), new(33, Glare: 0.35, Contrast: 0.03), new(34, Size: 1400, DiscFraction: 0.8),
+        ];
+        foreach (PhotoConditions conditions in cases)
+        {
+            // The marked points, taken with no click error and many of them, are the true edge.
+            (CdPhotoImage photo, List<CdPhotoPoint> truth) = SyntheticPhoto.Take(plan, 24.93, 57.83,
+                conditions with { RimPoints = 72, RimClickPixels = 0 });
+            CdRimDetection found = CdPhotoAnalyzer.DetectRim(photo);
+            IReadOnlyList<CdPhotoPoint> outline = found.Points.Count >= 5 ? CdPhotoAnalyzer.RimOutline(found.Points, count: 6000) : [];
+            double worst = outline.Count == 0 ? double.PositiveInfinity
+                : truth.Max(t => outline.Min(o => Math.Sqrt(((o.X - t.X) * (o.X - t.X)) + ((o.Y - t.Y) * (o.Y - t.Y)))));
+            string line = string.Create(CultureInfo.InvariantCulture,
+                $"rim      seed {conditions.Seed,3}: found={found.Found} coverage={found.Coverage:F2} rms={found.RmsPixels:F2}px worst miss {worst:F2}px");
+            Reports.Add(line);
+            if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VERBOSE") is not null) Console.WriteLine(line);
+            Require(found.Found, $"rim {conditions.Seed}: {found.Message}");
+            Require(worst < 1.0, $"rim {conditions.Seed}: edge off by {worst:F2} px");
+        }
+    }
+
+    /// <summary>
+    /// The edge as the program uses it: found alone, or the points marked by hand when it is not found (or when
+    /// CDSTUDIO_PHOTO_MARKED_RIM is set, to check the hand-marked path).
+    /// </summary>
+    private static IReadOnlyList<CdPhotoPoint> AutoRim(CdPhotoImage photo, List<CdPhotoPoint> marked)
+    {
+        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_MARKED_RIM") is not null) return marked;
+        CdRimDetection found = CdPhotoAnalyzer.DetectRim(photo);
+        if (Environment.GetEnvironmentVariable("CDSTUDIO_PHOTO_VERBOSE") is not null)
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"   rim auto: found={found.Found} points={found.Points.Count} coverage={found.Coverage:F2} rms={found.RmsPixels:F2}px"));
+        return found.Found ? found.Points : marked;
     }
 
     private static readonly List<string> Reports = [], Failures = [], Traces = [], Detail = [];

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Español
+
+- Calibración con foto: el programa encuentra solo el borde del disco (cientos de puntos en lugar de 6 a 10
+  tocados a mano). Si la línea verde no sigue el borde, «Marcar a mano» (o tocar la foto) vuelve al marcado
+  manual, y «Buscar el borde solo» lo intenta otra vez.
+- Calibración con foto: los reflejos (arcoíris de colores y lámparas o ventanas quemadas a blanco) se marcan en
+  rojo sobre la foto y no se usan para medir. Si así no sale una medida precisa, se prueba también con la foto
+  entera y se queda la mejor.
+- Calibración con foto: la inclinación del celular se corrige con la perspectiva exacta, no con una aproximación.
+  En simulación, fotos con el celular inclinado 12° miden igual de bien que de frente.
+- Calibración con foto: el seguimiento de la media luna ya no pierde una vuelta entera donde el dibujo se ve
+  tenue (eso hacía caer casi todas las fotos de los discos de ajuste en «Medido (aproximado)»). En simulación,
+  los discos de ajuste pasan de 1 de 6 a 8 de 8 medidos con precisión, con menos de 1 µm de error en los radios.
+- Disco de búsqueda: si la foto está espejada se decide por cuál de las dos lecturas ajusta mejor el remolino,
+  no solo por la forma de la media luna. La cadena completa de un lote nuevo (búsqueda y dos de ajuste) termina
+  calibrada en simulación; antes fallaba desde el primer disco.
+- Diseño: el dibujo se achica o agranda arrastrando una de sus esquinas en la vista previa, además de la rueda
+  del mouse. El tamaño mínimo baja de 40 % a 4 % del ancho del disco (unos 5 mm), para meter logos en el anillo
+  libre sin tocar la zona de los archivos. La barra de tamaño es logarítmica y muestra el tamaño en mm.
+- Estado: todo lo anterior está probado con fotos simuladas, no con discos reales. Un disco de búsqueda con
+  grabado claro y celular inclinado 10° todavía mide mal en simulación.
+
 ## [1.9.0] - 2026-12-12
 
 ### Español

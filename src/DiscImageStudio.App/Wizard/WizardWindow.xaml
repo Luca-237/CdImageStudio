@@ -111,13 +111,20 @@
                                             Visibility="{Binding HasPhoto, Converter={StaticResource Visible}}" />
                                 </StackPanel>
                                 <StackPanel Visibility="{Binding HasPhoto, Converter={StaticResource Visible}}">
-                                    <TextBlock Text="3. Marcá el borde del disco en la foto (a la derecha) y medí." Style="{StaticResource BodyText}" />
+                                    <TextBlock Text="3. Revisá el borde del disco en la foto (a la derecha) y medí." Style="{StaticResource BodyText}" />
                                     <TextBlock Text="{Binding RimText}" Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,6,0,10" />
                                     <StackPanel Orientation="Horizontal">
                                         <Button Content="Medir la foto" Style="{StaticResource PrimaryButton}"
                                                 Command="{Binding MeasurePhotoCommand}" />
+                                        <Button Content="Marcar a mano" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0"
+                                                Command="{Binding MarkRimByHandCommand}"
+                                                Visibility="{Binding RimIsAuto, Converter={StaticResource Visible}}" />
                                         <Button Content="Borrar el último punto" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0"
-                                                Command="{Binding RemoveLastRimPointCommand}" />
+                                                Command="{Binding RemoveLastRimPointCommand}"
+                                                Visibility="{Binding IsRimManual, Converter={StaticResource Visible}}" />
+                                        <Button Content="Buscar el borde solo" Style="{StaticResource GhostButton}" Margin="10,0,0,0"
+                                                Command="{Binding FindRimCommand}"
+                                                Visibility="{Binding IsRimManual, Converter={StaticResource Visible}}" />
                                     </StackPanel>
                                 </StackPanel>
 
@@ -177,8 +184,9 @@
                                     Margin="8,0,0,0" Click="ChooseImage_Click" />
                             <TextBox Text="{Binding ImagePath, Mode=OneWay}" IsReadOnly="True" Style="{StaticResource CompactTextBox}" />
                         </DockPanel>
-                        <TextBlock Text="Tamaño" Style="{StaticResource FieldLabel}" />
-                        <Slider Minimum="0.4" Maximum="2.5" Value="{Binding Scale}" Margin="0,0,0,12" />
+                        <TextBlock Text="{Binding ScaleText}" Style="{StaticResource FieldLabel}" />
+                        <Slider Minimum="{Binding MinScaleSlider, Mode=OneTime}" Maximum="{Binding MaxScaleSlider, Mode=OneTime}"
+                                Value="{Binding ScaleSlider}" Margin="0,0,0,12" />
                         <Button Content="Centrar el dibujo" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"
                                 Margin="0,0,0,12" Command="{Binding CenterImageCommand}" />
                         <TextBlock Text="Giro" Style="{StaticResource FieldLabel}" />
@@ -229,6 +237,7 @@
             <StackPanel Visibility="{Binding ShowDesignPreview, Converter={StaticResource Visible}}">
                 <TextBlock Text="Vista previa de la cara grabada" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
                 <Border CornerRadius="8" ClipToBounds="True" Background="{DynamicResource DiscCanvasBackdropBrush}">
+                    <Grid>
                     <Image x:Name="PreviewImage" Source="{Binding Preview}" Width="520" Height="520" Stretch="Uniform"
                            MouseLeftButtonDown="Preview_MouseLeftButtonDown" MouseMove="Preview_MouseMove"
                            MouseLeftButtonUp="Preview_MouseLeftButtonUp" LostMouseCapture="Preview_LostMouseCapture"
@@ -243,8 +252,10 @@
                             </Style>
                         </Image.Style>
                     </Image>
+                    <Canvas x:Name="PreviewOverlay" Width="520" Height="520" IsHitTestVisible="False" />
+                    </Grid>
                 </Border>
-                <TextBlock Text="Arrastrá el dibujo para moverlo y usá la rueda del mouse para agrandarlo o achicarlo."
+                <TextBlock Text="Arrastrá el dibujo para moverlo. Para achicarlo o agrandarlo, arrastrá una de sus esquinas (los cuadraditos blancos) o usá la rueda del mouse."
                            Style="{StaticResource HintText}" Margin="0,8,0,0" TextWrapping="Wrap"
                            Visibility="{Binding CanMoveImage, Converter={StaticResource Visible}}" />
                 <TextBlock Text="El resultado real depende de la luz y del ángulo." Style="{StaticResource HintText}" Margin="0,4,0,0" />
@@ -272,17 +283,18 @@
             </StackPanel>
 
             <StackPanel Visibility="{Binding ShowPhoto, Converter={StaticResource Visible}}">
-                <TextBlock Text="Tocá el borde de afuera del disco" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
+                <TextBlock Text="Borde de afuera del disco" Style="{StaticResource FieldLabel}" Margin="0,0,0,8" />
                 <Border CornerRadius="8" ClipToBounds="True" Background="Black" Width="520" Height="520">
                     <Viewbox Stretch="Uniform">
                         <Grid x:Name="PhotoSurface" MouseLeftButtonDown="Photo_MouseLeftButtonDown" Cursor="Cross">
                             <Image Source="{Binding Photo}" Stretch="Fill" />
+                            <Image Source="{Binding PhotoMask}" Stretch="Fill" IsHitTestVisible="False" />
                             <Canvas x:Name="PhotoOverlay" IsHitTestVisible="False" />
                         </Grid>
                     </Viewbox>
                 </Border>
                 <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,8,0,0"
-                           Text="Tocá justo sobre el borde, en 6 a 10 lugares repartidos alrededor del disco (no hace falta que sean exactos: el programa afina solo)." />
+                           Text="El programa busca el borde solo. Si la línea verde no lo sigue, tocá justo sobre el borde en 6 a 10 lugares repartidos alrededor del disco. Lo rojo son reflejos: no se usan para medir." />
             </StackPanel>
         </Grid>
 

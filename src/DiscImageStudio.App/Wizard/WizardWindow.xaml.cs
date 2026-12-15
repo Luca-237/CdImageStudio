@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -39,40 +40,111 @@ public partial class WizardWindow : Window
             PhotoSurface.Width = photo.PixelWidth;
             PhotoSurface.Height = photo.PixelHeight;
         }
-        if (e.PropertyName is nameof(WizardViewModel.Photo) or nameof(WizardViewModel.RimOutline)) DrawOverlay();
+        if (e.PropertyName is nameof(WizardViewModel.Photo) or nameof(WizardViewModel.RimOutline) or nameof(WizardViewModel.RimIsAuto))
+            DrawOverlay();
+        if (e.PropertyName is nameof(WizardViewModel.Preview) or nameof(WizardViewModel.CanMoveImage)) DrawImageHandles();
     }
 
     private Point? _dragFrom;
 
+    /// <summary>While a corner of the picture is dragged: the scale and the distance from its centre at the start.</summary>
+    private (double Scale, double Distance)? _resizeFrom;
+
+    private const double HandleSize = 12;
+
     private void Preview_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (!_viewModel.CanMoveImage) return;
-        _dragFrom = e.GetPosition(PreviewImage);
+        Point at = e.GetPosition(PreviewImage);
+        if (HandleAt(at))
+        {
+            Point centre = ToPreview(_viewModel.ImageCentre);
+            _resizeFrom = (_viewModel.Scale, Math.Max(4, (at - centre).Length));
+        }
+        else
+        {
+            _dragFrom = at;
+        }
         PreviewImage.CaptureMouse();
         e.Handled = true;
     }
 
     private void Preview_MouseMove(object sender, MouseEventArgs e)
     {
-        if (_dragFrom is not { } from || PreviewImage.ActualWidth <= 0) return;
+        if (PreviewImage.ActualWidth <= 0) return;
         Point to = e.GetPosition(PreviewImage);
-        _viewModel.MoveImageBy((to.X - from.X) / PreviewImage.ActualWidth, (to.Y - from.Y) / PreviewImage.ActualHeight);
-        _dragFrom = to;
+        if (_resizeFrom is { } resize)
+        {
+            // The corner follows the pointer: the size grows with its distance from the picture's centre.
+            double distance = Math.Max(2, (to - ToPreview(_viewModel.ImageCentre)).Length);
+            _viewModel.SetImageScale(resize.Scale * distance / resize.Distance);
+            return;
+        }
+        if (_dragFrom is { } from)
+        {
+            _viewModel.MoveImageBy((to.X - from.X) / PreviewImage.ActualWidth, (to.Y - from.Y) / PreviewImage.ActualHeight);
+            _dragFrom = to;
+            return;
+        }
+        if (_viewModel.CanMoveImage) PreviewImage.Cursor = HandleAt(to) ? Cursors.SizeNWSE : Cursors.SizeAll;
     }
 
     private void Preview_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         _dragFrom = null;
+        _resizeFrom = null;
         PreviewImage.ReleaseMouseCapture();
     }
 
-    private void Preview_LostMouseCapture(object sender, MouseEventArgs e) => _dragFrom = null;
+    private void Preview_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        _dragFrom = null;
+        _resizeFrom = null;
+    }
 
     private void Preview_MouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (!_viewModel.CanMoveImage) return;
         _viewModel.ZoomImageBy(e.Delta > 0 ? 1.05 : 1 / 1.05);
         e.Handled = true;
+    }
+
+    private Point ToPreview(Point normalized) =>
+        new(normalized.X * PreviewImage.ActualWidth, normalized.Y * PreviewImage.ActualHeight);
+
+    private bool HandleAt(Point at) =>
+        _viewModel.ImageCorners.Any(c => (ToPreview(c) - at).Length <= HandleSize);
+
+    /// <summary>Outline of the picture with a square on each corner: dragging a corner changes the size.</summary>
+    private void DrawImageHandles()
+    {
+        PreviewOverlay.Children.Clear();
+        if (!_viewModel.CanMoveImage || PreviewImage.ActualWidth <= 0) return;
+        IReadOnlyList<Point> corners = _viewModel.ImageCorners;
+        if (corners.Count != 4) return;
+        Polygon outline = new()
+        {
+            Stroke = Brushes.White,
+            StrokeThickness = 1,
+            StrokeDashArray = [4, 3],
+            Points = new PointCollection(corners.Select(ToPreview)),
+        };
+        PreviewOverlay.Children.Add(outline);
+        foreach (Point corner in corners)
+        {
+            Point p = ToPreview(corner);
+            Rectangle handle = new()
+            {
+                Width = HandleSize,
+                Height = HandleSize,
+                Fill = Brushes.White,
+                Stroke = new SolidColorBrush(Color.FromRgb(0x2A, 0x2D, 0x33)),
+                StrokeThickness = 1,
+            };
+            Canvas.SetLeft(handle, p.X - (HandleSize / 2));
+            Canvas.SetTop(handle, p.Y - (HandleSize / 2));
+            PreviewOverlay.Children.Add(handle);
+        }
     }
 
     private void LoadPhoto_Click(object sender, RoutedEventArgs e)
@@ -106,6 +178,8 @@ public partial class WizardWindow : Window
             };
             PhotoOverlay.Children.Add(outline);
         }
+        // The edge found alone has many points; the green line is enough to check it.
+        if (_viewModel.RimIsAuto) return;
         foreach (CdPhotoPoint p in _viewModel.RimPoints)
         {
             double size = 9 * unit;
